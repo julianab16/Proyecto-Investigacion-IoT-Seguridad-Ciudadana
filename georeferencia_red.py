@@ -21,7 +21,10 @@ import os
 # Importar clase base de georeferenciación
 sys.path.append(str(Path(__file__).parent))
 from georeferencia import GeoreferenciaMapa
-from metricas import gtw_distance, gtw_distance_uniforme, gtw_distance_aleatorio
+from metricas import (
+    gtw_distance, gtw_distance_uniforme, gtw_distance_aleatorio,
+    evaluar_sensores_gtw_distance, calcular_metricas_cobertura_escenarios
+)
 # Importar optimizador LoRaWISEP
 from optimizacion_gateways.kmeans import LoRaWISEPOptimization
 from optimizacion_gateways.ga import LoRaWISEPGAElbow
@@ -485,134 +488,122 @@ class GeoreferenciaRedLoRaWAN(GeoreferenciaMapa):
             print(f"Mapa guardado: {outname}")
         
         #plt.show()
-        
-
-    def visualizar_gtw_distance_comparativo(self, res_uniforme, res_aleatorio, res_riesgo,
-                                            guardar=True, nombre_mapa='qos_logdistance_comparativo'):
-        """
-        Genera una sola figura con 3 subgráficas:
-        - gtw_distance (riesgo)
-        - gtw_distance_uniforme (uniforme)
-        - gtw_distance_aleatorio (aleatorio)
-        """
-
-        escenarios = [
-            ("Uniform Base Model", self.nodos_iot_uniforme, res_uniforme['assignments_modelo'], res_uniforme['dataframe']['calidad']),
-            ("Random Base Model", self.nodos_iot_aleatorio, res_aleatorio['assignments_modelo'], res_aleatorio['dataframe']['calidad']),
-            ("Risk Model", self.nodos_iot_riesgo, res_riesgo['assignments_modelo'], res_riesgo['dataframe']['calidad'])
-
-        ]
-
-        color_map = {
-            'Excellent': "green",
-            'Good': "yellow",
-            'Regular': "#f05209",
-        }
-
-        calidad_map = {
-            'Excelente': 'Excellent',
-            'Buena': 'Good',
-            'Excelent': 'Excellent'
-        }
-
-        # Configuración global de fuente
-        plt.rcParams['font.family'] = 'Arial'
-        plt.rcParams['font.size'] = 8
-
-        textwidth_pt = 472.03123
-        fig_width_in = textwidth_pt / 72.27   # ≈ 6.531 in
-        fig_height_in = fig_width_in * 0.9            # ≈ 5.88 in (más que suficiente)
-        fig, axes = plt.subplots(2, 2, figsize=(fig_width_in, fig_height_in))
-
-        # Asigna los tres mapas a las tres primeras celdas
-        ax1, ax2 = axes[0, 0], axes[0, 1]   # fila superior
-        ax3, ax_leg = axes[1, 0], axes[1, 1] # fila inferior: mapa 3 + leyenda
-
-        
-        # Lista de los ejes donde se dibujan los mapas
-        map_axes = [ax1, ax2, ax3]
-
-        # Dibujar cada uno de los tres escenarios
-        for ax, (titulo, nodos, assignments_modelo, calidad) in zip(map_axes, escenarios):
-            # Mapa base de Cali
-            self.cali.plot(ax=ax, color='white', edgecolor='black', linewidth=0.8, zorder=1)
-            if getattr(self, 'grid_cali', None) is not None:
-                try:
-                    self.grid_cali.plot(ax=ax, color="white", edgecolor="black", linewidth=0.25, zorder=2)
-                except Exception:
-                    pass
-
-            gateways = np.asarray(self.gateways_ga)
-            nodos = np.asarray(nodos)
-
-            # Normalizar las etiquetas de calidad al inglés
-            calidad_norm = [calidad_map.get(c, c) for c in calidad]
-            colores_nodos = [color_map[c] for c in calidad_norm]
-
-            # Nodos IoT
-            ax.scatter(nodos[:, 0], nodos[:, 1], c=colores_nodos, s=28, alpha=0.75,
-                    edgecolors='none', zorder=4)
-
-            # Gateways GA
-            ax.scatter(gateways[:, 0], gateways[:, 1], c='black', marker='^', s=250,
-                    edgecolors='white', linewidth=0.8, zorder=3)
-            # Etiquetas y formato
-            ax.set_xlabel('X Coordinate (m)', fontsize=8)
-            ax.set_ylabel('Y Coordinate (m)', fontsize=8)
-            ax.set_title(titulo, fontsize=9, weight='bold')
-            ax.tick_params(axis='both', labelsize=8)
-            ax.grid(True, alpha=0.25, linestyle='--', linewidth=0.5)
-
-        # Panel de leyenda unificada (cuarta celda)
-        ax_leg.axis('off')  # ocultar ejes
-        legend_handles = [
-            Line2D([0], [0], marker='o', color='w', markerfacecolor=color_map['Excellent'],
-                markersize=8, label="Excellent"),
-            Line2D([0], [0], marker='o', color='w', markerfacecolor=color_map['Good'],
-                markersize=8, label="Good"),
-            Line2D([0], [0], marker='o', color='w', markerfacecolor=color_map['Regular'],
-                markersize=8, label="Regular"),
-            Line2D([0], [0], marker='^', color='w', markerfacecolor='black',
-                markersize=10, label="GA Gateways")
-        ]
-        ax_leg.legend(handles=legend_handles, loc='center', fontsize=9,
-                    frameon=True, edgecolor='gray')
-
-        # Ajuste fino de espaciados
-        plt.tight_layout(pad=1.5, w_pad=2.5, h_pad=2.5)
-
-        if guardar:
-            images_dir = Path(__file__).resolve().parent / 'images'
-            images_dir.mkdir(parents=True, exist_ok=True)
-            outname = images_dir / (nombre_mapa)
-            plt.savefig(outname, format='pdf', bbox_inches='tight')
-            print(f" Figura comparativa guardada: {outname}")
-
-        #plt.show()
+   
 
     def visualizar_gtw_distance(self, res_uniforme, res_aleatorio, res_riesgo, nombre_mapa='qos_logdistance_comparativo.pdf'):
 
+        # Primera página: ubicación de los sensores optimizados, los gateways
+        # y los niveles de inseguridad de Cali.
+        sensores_path = Path(__file__).resolve().parent / 'matlab' / 'sensores_optimizados2.csv'
+        sensores = pd.read_csv(sensores_path)
+        columnas_coordenadas = {'lon', 'lat'}
+        if not columnas_coordenadas.issubset(sensores.columns):
+            raise ValueError(
+                f"El archivo {sensores_path} debe incluir las columnas "
+                "'lon' y 'lat'."
+            )
+        nodos_sensores_optimizados = sensores[
+            ['lon', 'lat']
+        ].to_numpy()
+
+        metricas_sensores_optimizados = evaluar_sensores_gtw_distance(
+            nodos_sensores_optimizados,
+            self.gateways_ga,
+            self.grid_cali,
+            ids=sensores['id'].to_numpy()
+        )
+        assignments_sensores_optimizados = metricas_sensores_optimizados['assignments_modelo']
+        calidad_sensores_optimizados = metricas_sensores_optimizados['calidad']
+        dataframe_sensores_optimizados = metricas_sensores_optimizados['dataframe']
+
+        fig_inicial, ax_inicial = plt.subplots(figsize=(7.16, 5.37))
+        self.cali.plot(ax=ax_inicial, color='white', edgecolor='black', linewidth=0.8, zorder=1)
+
+        cmap_inseguridad = mcolors.LinearSegmentedColormap.from_list(
+            'seguridad', ['white', 'green', 'blue', 'yellow', '#f05209', '#1a0f0a'], N=6
+        )
+        self.grid_cali.plot(
+            ax=ax_inicial, column='nivel_inseguridad', cmap=cmap_inseguridad,
+            alpha=0.75, edgecolor='black', linewidth=0.3,
+            vmin=0, vmax=5, zorder=2
+        )
+
+        ax_inicial.scatter(
+            sensores['lon'], sensores['lat'],
+            c='#00BFFF', marker='o', s=6, edgecolors='black', linewidths=0.35,
+            alpha=0.9, zorder=4
+        )
+
+        gateways_inicial = getattr(self, 'gateways_ga', None)
+        if gateways_inicial is None:
+            gateways_inicial = self.gateways
+        if gateways_inicial is not None and len(gateways_inicial) > 0:
+            gateways_inicial = np.asarray(gateways_inicial)
+            ax_inicial.scatter(
+                gateways_inicial[:, 0], gateways_inicial[:, 1],
+                c='black', marker='^', s=35, edgecolors='white', linewidths=0.7, zorder=5
+            )
+
+        if self.bbox is not None:
+            minx, maxx, miny, maxy = self.bbox
+            ax_inicial.set_xlim(minx, maxx)
+            ax_inicial.set_ylim(miny, maxy)
+
+        ax_inicial.set_title('Sensores optimizados, gateways y niveles de inseguridad en Cali')
+        ax_inicial.set_xlabel('Coordenada X (m) — EPSG:3116')
+        ax_inicial.set_ylabel('Coordenada Y (m) — EPSG:3116')
+        ax_inicial.grid(True, alpha=0.25, linestyle='--', linewidth=0.5)
+        colorbar = fig_inicial.colorbar(
+            plt.cm.ScalarMappable(norm=plt.Normalize(vmin=0, vmax=5), cmap=cmap_inseguridad),
+            ax=ax_inicial, shrink=0.75, pad=0.02
+        )
+        colorbar.set_label('Nivel de inseguridad')
+        colorbar.set_ticks(range(6))
+
+        images_dir = Path(__file__).resolve().parent / 'images'
+        images_dir.mkdir(parents=True, exist_ok=True)
+        mapa_sensores_path = images_dir / 'sensores_optimizados_gateways_inseguridad_cali.png'
+        fig_inicial.savefig(mapa_sensores_path, format='png', dpi=300, bbox_inches='tight')
+        plt.close(fig_inicial)
+        print(f"Mapa de sensores optimizados guardado: {mapa_sensores_path}")
+
         escenarios = [
             ("Uniform Base Model", self.nodos_iot_uniforme, res_uniforme['assignments_modelo'], res_uniforme['dataframe']['calidad']),
-            ("Random Base Model", self.nodos_iot_aleatorio, res_aleatorio['assignments_modelo'], res_aleatorio['dataframe']['calidad']),
+            ("Optimized Sensors ECL-PSO", nodos_sensores_optimizados, assignments_sensores_optimizados, calidad_sensores_optimizados),
             ("Risk Model", self.nodos_iot_riesgo, res_riesgo['assignments_modelo'], res_riesgo['dataframe']['calidad'])
         ]
 
+        metricas_cobertura_escenarios = calcular_metricas_cobertura_escenarios(
+            {
+                "Uniform Base Model": self.nodos_iot_uniforme,
+                "Optimized Sensors ECL-PSO": nodos_sensores_optimizados,
+                "Risk Model": self.nodos_iot_riesgo
+            },
+            self.grid_cali
+        )
+        
+        print("Risk Model", len(self.nodos_iot_riesgo))
+        print("Random", len(self.nodos_iot_aleatorio))
+        print("Optimized Sensors", len(nodos_sensores_optimizados))
+
         color_map = {
-            'Excellent': "green",
-            'Good': "yellow",
-            'Regular': "#f05209",
+            'Near Zone': "green",
+            'Intermediate Zone': "yellow",
+            'Peripheral Zone': "#f05209",
         }
 
         calidad_map = {
-            'Excelente': 'Excellent',
-            'Buena': 'Good',
-            'Excelent': 'Excellent'
+            'Excelente': 'Near Zone',
+            'Buena': 'Intermediate Zone',
+            'Regular': 'Peripheral Zone',
+            'Excellent': 'Near Zone',
+            'Excelent': 'Near Zone',
+            'Good': 'Intermediate Zone'
         }
 
         # ── Dimensiones para doble columna (tres mapas en fila) ──
         fig_width_in = 7.16
-        fig_height_in = fig_width_in * 0.45   # ajusta según necesites
+        fig_height_in = fig_width_in * 0.55   # ajusta según necesites
 
         # Crear una sola figura con 3 ejes en una fila
         fig, axes = plt.subplots(1, 3, figsize=(fig_width_in, fig_height_in))
@@ -656,34 +647,37 @@ class GeoreferenciaRedLoRaWAN(GeoreferenciaMapa):
             ax.grid(True, alpha=0.25, linestyle='--', linewidth=0.5)
 
             # Añadir etiqueta (a), (b), (c) centrada debajo
-            ax.text(0.5, -0.20, etiq, transform=ax.transAxes,
-                    fontsize=8, fontname='Times New Roman', ha='center', va='center')
+            ax.text(0.5, -0.30, etiq, transform=ax.transAxes,
+                    fontsize=9, fontname='Times New Roman', ha='center', va='center')
 
         # ── Leyenda unificada (fuera de los ejes, a la derecha) ──
         handles = [
-            Line2D([0], [0], marker='o', color='w', markerfacecolor=color_map['Excellent'], markersize=8, label="Excellent"),
-            Line2D([0], [0], marker='o', color='w', markerfacecolor=color_map['Good'], markersize=8, label="Good"),
-            Line2D([0], [0], marker='o', color='w', markerfacecolor=color_map['Regular'], markersize=8, label="Regular"),
-            Line2D([0], [0], marker='^', color='w', markerfacecolor='black', markersize=10, label="Gateways")
+            Line2D([0], [0], marker='o', color='w', markerfacecolor=color_map['Near Zone'], markersize=7, label="Near Zone"),
+            Line2D([0], [0], marker='o', color='w', markerfacecolor=color_map['Intermediate Zone'], markersize=7, label="Intermediate"),
+            Line2D([0], [0], marker='o', color='w', markerfacecolor=color_map['Peripheral Zone'], markersize=7, label="Peripheral"),
+            Line2D([0], [0], marker='^', color='w', markerfacecolor='black', markersize=8, label="Gateways")
         ]
 
-        fig.legend(handles=handles, loc='center right', bbox_to_anchor=(1.0, 0.5),
+        fig.legend(handles=handles, loc='center right', bbox_to_anchor=(0.98, 0.5),
                 fontsize=8, frameon=True, edgecolor='gray')
 
         # Ajustar márgenes para que la leyenda no se superponga
-        fig.subplots_adjust(left=0.06, right=0.85, top=0.92, bottom=0.12)
+        fig.subplots_adjust(left=0.05, right=0.8, top=0.9, bottom=0.1)
 
         # Guardar
         images_dir = Path(__file__).resolve().parent / 'images'
         images_dir.mkdir(parents=True, exist_ok=True)
         outname = images_dir / nombre_mapa
         fig.savefig(outname, format='pdf', bbox_inches='tight')
+        plt.close(fig)
         print(f"Figura comparativa guardada: {outname}")
 
         return {
             'riesgo': res_riesgo,
             'uniforme': res_uniforme,
-            'aleatorio': res_aleatorio
+            'aleatorio': res_aleatorio,
+            'sensores_optimizados': dataframe_sensores_optimizados,
+            'metricas_cobertura_escenarios': metricas_cobertura_escenarios
         }
 
     def guardar_cuadro(self):
@@ -935,12 +929,18 @@ if __name__ == "__main__":
                 'nodos_riesgo': red_cali.nodos_iot_riesgo
             }, f)
 
-    # Llamada final (fuera del if/else)
-    # red_cali.visualizar_gtw_distance(
-    #     res_uniforme=res_uniforme,
-    #     res_aleatorio=res_aleatorio,
-    #     res_riesgo=res_riesgo,
-    #     nombre_mapa='qos_logdistance_comparativo.pdf'  # PDF vectorial
-    # )
+    resultados_visualizacion = red_cali.visualizar_gtw_distance(
+        res_uniforme=res_uniforme,
+        res_aleatorio=res_aleatorio,
+        res_riesgo=res_riesgo    )
+
+    niveles = res_riesgo['dataframe']['clasificacion']
+    print(niveles.value_counts())
+    
+    nivelesa =  resultados_visualizacion['sensores_optimizados']['clasificacion']
+    print(nivelesa.value_counts())
+
+    nivelesu = res_uniforme['dataframe']['clasificacion']
+    print(nivelesu.value_counts())
 
     #red_cali.guardar_cuadro()

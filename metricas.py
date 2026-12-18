@@ -4,6 +4,7 @@ import math
 import numpy as np
 import pandas as pd
 import random
+import geopandas as gpd
 import importlib
 import importlib.util
 import sys
@@ -12,10 +13,9 @@ from matplotlib.lines import Line2D
 import matplotlib.pyplot as plt
 from pathlib import Path
 from shapely.geometry import Point
-from matplotlib.patches import Rectangle
+from scipy.spatial import cKDTree
 np.random.seed(42)
 random.seed(42)
-
 
 def _cargar_modulo_esda(nombre):
     """Carga una subrutina de esda sin ejecutar su __init__ agregado.
@@ -919,6 +919,130 @@ def calcular_gradiente_espacial(self, variable='num_eventos', usar_knn=True):
 
     return resultados
 
+def _asignar_sensores_a_celdas(sensores, grid_cali):
+    """Devuelve el índice de celda de cada sensor y el conteo por celda."""
+    sensores = np.asarray(sensores, dtype=float)
+    n_celdas = len(grid_cali)
+    indices_celda = np.full(len(sensores), np.nan, dtype=float)
+
+    if len(sensores) and n_celdas:
+        puntos = gpd.GeoDataFrame(
+            geometry=[Point(x, y) for x, y in sensores],
+            crs=grid_cali.crs
+        )
+        celdas = grid_cali[['geometry']].copy().reset_index(drop=True)
+        celdas['cell_idx'] = np.arange(n_celdas)
+        unidos = gpd.sjoin(puntos, celdas, how='left', predicate='within')
+        indices_celda = (
+            unidos['cell_idx'].groupby(level=0).first()
+            .reindex(np.arange(len(sensores))).to_numpy(dtype=float)
+        )
+
+        faltantes = np.isnan(indices_celda)
+        if faltantes.any():
+            centroides = np.column_stack((
+                grid_cali.geometry.centroid.x.to_numpy(),
+                grid_cali.geometry.centroid.y.to_numpy()
+            ))
+            _, indices_cercanos = cKDTree(centroides).query(sensores[faltantes], k=1)
+            indices_celda[faltantes] = indices_cercanos
+
+    indices_celda = indices_celda.astype(int) if len(indices_celda) else np.array([], dtype=int)
+    conteos = np.bincount(indices_celda, minlength=n_celdas) if len(indices_celda) else np.zeros(n_celdas, dtype=int)
+    return indices_celda, conteos
+
+
+def calcular_metricas_cobertura_riesgo(sensores, grid_cali):
+    """Calcula GlobalCoverage, RWC y RWNSD para un arreglo de sensores."""
+    sensores = np.asarray(sensores, dtype=float)
+    columna_riesgo = 'indice_inseguridad' if 'indice_inseguridad' in grid_cali.columns else 'risk'
+    risk_values = pd.to_numeric(grid_cali[columna_riesgo], errors='coerce').fillna(0).to_numpy(dtype=float)
+    cell_centers = np.column_stack((
+        grid_cali.geometry.centroid.x.to_numpy(),
+        grid_cali.geometry.centroid.y.to_numpy()
+    ))
+    _, sensor_counts = _asignar_sensores_a_celdas(sensores, grid_cali)
+
+    coverage_global = float(np.mean(sensor_counts > 0)) if len(sensor_counts) else np.nan
+    total_risk = np.sum(risk_values)
+    rwc = (
+        float(np.sum(risk_values * (sensor_counts > 0)) / total_risk)
+        if total_risk > 0 else np.nan
+    )
+
+    risk_mask = risk_values > 0
+    if np.any(risk_mask) and len(sensores):
+        sensor_tree = cKDTree(sensores)
+        distances, _ = sensor_tree.query(cell_centers[risk_mask], k=1)
+        risk_weights = risk_values[risk_mask]
+        rwnsd = float(np.sum(risk_weights * distances) / np.sum(risk_weights))
+    else:
+        rwnsd = np.nan
+
+    return {
+        'GlobalCoverage': coverage_global,
+        'RWC': rwc,
+        'RWNSD': rwnsd,
+        'sensor_counts': sensor_counts
+    }
+
+
+def calcular_metricas_cobertura_escenarios(escenarios, grid_cali):
+    """Calcula las métricas de cobertura ponderada por riesgo por escenario."""
+    resultados = {
+        nombre: calcular_metricas_cobertura_riesgo(sensores, grid_cali)
+        for nombre, sensores in escenarios.items()
+    }
+    print("\nRWNSD por escenario:")
+    for nombre, metricas in resultados.items():
+        print(f"  {nombre}: {metricas['RWNSD']:.4f} m")
+    return resultados
+
+
+def evaluar_sensores_gtw_distance(sensores, gateways, grid_cali, ids=None):
+    """Calcula asignaciones, calidad RSSI y clasificación de sensores."""
+    sensores = np.asarray(sensores, dtype=float)
+    gateways = np.asarray(gateways, dtype=float)
+    d0 = 1.0
+    pl_d0 = 20 * np.log10(4 * np.pi * d0 * 915.0e6 / 3e8)
+
+    delta = sensores[:, np.newaxis, :] - gateways[np.newaxis, :, :]
+    distancias = np.linalg.norm(delta, axis=2)
+    path_loss = pl_d0 + 10 * 2.7 * np.log10(np.maximum(distancias, d0) / d0)
+    rssi = 14.0 - path_loss
+    assignments = np.argmax(rssi, axis=1)
+    indices = np.arange(len(sensores))
+    rssi_seleccionado = rssi[indices, assignments]
+    calidad = np.where(
+        rssi_seleccionado > -80, 'Excelente',
+        np.where(rssi_seleccionado > -100, 'Buena', 'Regular')
+    )
+
+    indices_celda, _ = _asignar_sensores_a_celdas(sensores, grid_cali)
+    colores_nivel = {
+        0: "Sin datos", 1: "Muy Bajo", 2: "Bajo",
+        3: "Medio", 4: "Alto", 5: "Muy Alto"
+    }
+    niveles = grid_cali['nivel_inseguridad'].to_numpy()
+    clasificaciones = [
+        colores_nivel.get(int(niveles[idx]), "Sin datos") for idx in indices_celda
+    ]
+    if ids is None:
+        ids = np.arange(1, len(sensores) + 1)
+
+    dataframe = pd.DataFrame({
+        'id_nodo': np.asarray(ids),
+        'clasificacion': clasificaciones,
+        'id_gateway_logdistance': assignments + 1,
+        'calidad': calidad
+    })
+    return {
+        'assignments_modelo': assignments,
+        'calidad': calidad,
+        'dataframe': dataframe
+    }
+
+
 def gtw_distance(self, factor_densidad=1.0, max_intentos=100,
         graficar=True, guardar=True, nombre_mapa='qos_logdistance_riesgo.png'):
 
@@ -960,14 +1084,6 @@ def gtw_distance(self, factor_densidad=1.0, max_intentos=100,
 
         nodos = np.asarray(self.nodos_iot_riesgo)
         gateways = np.asarray(self.gateways_ga)
-            
-        # Guardar nodos en CSV
-        x_ini = 726000
-        y_ini = 867300
-        ancho = 4000
-        alto = 4000
-        x_fin = x_ini + ancho
-        y_fin = y_ini + alto
 
         if guardar:
             df_nodos = pd.DataFrame(
@@ -978,37 +1094,12 @@ def gtw_distance(self, factor_densidad=1.0, max_intentos=100,
             # Agregar ID de nodo
             df_nodos.insert(0, 'id', range(1, len(self.nodos_iot_riesgo) + 1))
 
-            # Filtrar nodos dentro del cuadrado
-            nodos_cuadrado = df_nodos[(df_nodos['x'] >= x_ini) & (df_nodos['x'] <= x_fin) & (df_nodos['y'] >= y_ini) & (df_nodos['y'] <= y_fin)]
-            if len(nodos_cuadrado) == 1000:
-                            print(f"Mil nodos dentro")
-            else:
-                print(f"No hay mil nodos: {len(nodos_cuadrado)}")
-
-            output_path = Path(__file__).resolve().parent / "data_base"
-            output_path.mkdir(parents=True, exist_ok=True)
-            out_path_cuadrado = output_path / "nodos_cuadrado.csv"
-            nodos_cuadrado.to_csv(out_path_cuadrado, index=False)
-
             output_path = Path(__file__).resolve().parent / "data_base"
             output_path.mkdir(parents=True, exist_ok=True)
             out_path_simple = output_path / "nodos_riesgo.csv"
 
             df_nodos.to_csv(out_path_simple, index=False)
             print(f"Nodos riesgo guardados en: {out_path_simple}")
-            
-            # Calcular Gini
-            
-            y = np.array(sensores_por_celda, dtype=float)
-            n = len(y)
-            y_sorted = np.sort(y)
-            suma_total = float(np.sum(y_sorted))
-            if suma_total == 0:
-                gini = 0.0
-            else:
-                i = np.arange(1, n + 1, dtype=float)
-                gini = (2.0 * np.sum(i * y_sorted)) / (n * suma_total) - (n + 1.0) / n
-                gini = max(0.0, min(1.0, gini))
 
         sensores_por_nivel = {0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0}
         colores_nivel = {0: "Sin datos", 1:  "Muy Bajo", 2: "Bajo", 3: "Medio", 4: "Alto", 5: "Muy Alto"}
@@ -1026,7 +1117,18 @@ def gtw_distance(self, factor_densidad=1.0, max_intentos=100,
             poly = celda['geometry']
             count = sum(poly.contains(Point(x, y)) for x, y in self.nodos_iot_riesgo)
             sensores_por_celda.append(count)
-            
+
+        y = np.array(sensores_por_celda, dtype=float)
+        n = len(y)
+        y_sorted = np.sort(y)
+        suma_total = float(np.sum(y_sorted))
+        if suma_total == 0:
+            gini = 0.0
+        else:
+            i = np.arange(1, n + 1, dtype=float)
+            gini = (2.0 * np.sum(i * y_sorted)) / (n * suma_total) - (n + 1.0) / n
+            gini = max(0.0, min(1.0, gini))
+
         total_celdas = 0
         total_sensores = 0
         for nivel in range(6):
@@ -1145,10 +1247,6 @@ def gtw_distance(self, factor_densidad=1.0, max_intentos=100,
                     self.grid_cali.plot(ax=ax, color="white", edgecolor="black", linewidth=0.25, zorder=2)
                 except Exception:
                     pass
-
-            rect = Rectangle((x_ini, y_ini), ancho, alto, linewidth=5,
-                             edgecolor='deepskyblue', facecolor='aqua', alpha=0.8, zorder=4)
-            ax.add_patch(rect)
             
             print("\n   Celdas y sensores por nivel de inseguridad:")
             print("  " + "-"*65)
@@ -1276,12 +1374,6 @@ def gtw_distance_uniforme(self, max_intentos=100,
                 indices = np.random.choice(M, size=resto, replace=False)
                 sensores[indices] += 1
 
-            #total_uniforme = n_base * M
-            #if total_uniforme != total_sensores:
-                #print(f"  ⚠ Ajuste uniforme: {total_sensores} -> {total_uniforme} sensores (M={M})")
-            #sensores = np.full(M, n_base)
-            
-
             #de forma aleatoria
             M = len(celdas)
             # Para cada nodo, elige una celda al azar
@@ -1328,34 +1420,37 @@ def gtw_distance_uniforme(self, max_intentos=100,
             df_nodos.to_csv(out_path_simple, index=False)
             print(f"Nodos uniforme guardados en: {out_path_simple}")
 
-            # Calcular Gini
-            y = np.array(sensores_por_celda, dtype=float)
-            n = len(y)
-            y_sorted = np.sort(y)
-            suma_total = float(np.sum(y_sorted))
-            if suma_total == 0:
-                gini = 0.0
-            else:
-                i = np.arange(1, n + 1, dtype=float)
-                gini = (2.0 * np.sum(i * y_sorted)) / (n * suma_total) - (n + 1.0) / n
-                gini = max(0.0, min(1.0, gini))
-
         sensores_por_nivel = {0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0}
         colores_nivel = {0: "Sin datos", 1:  "Muy Bajo", 2: "Bajo", 3: "Medio", 4: "Alto", 5: "Muy Alto"}
         celdas_con_sensores = self.grid_cali
+        clasificacion = []
         for i, nodo in enumerate(nodos):
             punto = Point(nodo[0], nodo[1])
+            clasi = "Sin datos"
             for _, celda in celdas_con_sensores.iterrows():
                 if celda['geometry'].contains(punto):
                     nivel = int(celda['nivel_inseguridad'])
                     sensores_por_nivel[nivel] += 1
+                    clasi = colores_nivel[nivel]
                     break
+            clasificacion.append(clasi)
         
         sensores_por_celda = []
         for _, celda in self.grid_cali.iterrows():
             poly = celda['geometry']
             count = sum(poly.contains(Point(x, y)) for x, y in self.nodos_iot_uniforme)
             sensores_por_celda.append(count)
+
+        y = np.array(sensores_por_celda, dtype=float)
+        n = len(y)
+        y_sorted = np.sort(y)
+        suma_total = float(np.sum(y_sorted))
+        if suma_total == 0:
+            gini = 0.0
+        else:
+            i = np.arange(1, n + 1, dtype=float)
+            gini = (2.0 * np.sum(i * y_sorted)) / (n * suma_total) - (n + 1.0) / n
+            gini = max(0.0, min(1.0, gini))
 
         total_celdas = 0
         total_sensores = 0
@@ -1403,6 +1498,7 @@ def gtw_distance_uniforme(self, max_intentos=100,
         # DataFrame por nodo
         df = pd.DataFrame({
             'id_nodo': np.arange(1, len(nodos) + 1),
+            'clasificacion': clasificacion,
             'id_gateway_logdistance': assignments_modelo + 1,
             'distancia_m': dist,
             'path_loss_db': path_loss_db,
@@ -1628,37 +1724,38 @@ def gtw_distance_aleatorio(self, max_intentos=100,
 
             df_nodos.to_csv(out_path_simple, index=False)
             print(f"Nodos aleatorio guardados en: {out_path_simple}")
-            
-            # Calcular Gini, total_celdas y total_sensores (siempre, no solo si graficar)
-            
-            y = np.array(sensores_por_celda, dtype=float)
-            n = len(y)
-            y_sorted = np.sort(y)
-            suma_total = float(np.sum(y_sorted))
-            if suma_total == 0:
-                gini = 0.0
-            else:
-                i = np.arange(1, n + 1, dtype=float)
-                gini = (2.0 * np.sum(i * y_sorted)) / (n * suma_total) - (n + 1.0) / n
-                gini = max(0.0, min(1.0, gini))
-
 
         sensores_por_nivel = {0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0}
         colores_nivel = {0: "Sin datos", 1:  "Muy Bajo", 2: "Bajo", 3: "Medio", 4: "Alto", 5: "Muy Alto"}
         celdas_con_sensores = self.grid_cali
+        clasificacion = []
         for i, nodo in enumerate(nodos):
             punto = Point(nodo[0], nodo[1])
+            clasi = "Sin datos"
             for _, celda in celdas_con_sensores.iterrows():
                 if celda['geometry'].contains(punto):
                     nivel = int(celda['nivel_inseguridad'])
                     sensores_por_nivel[nivel] += 1
+                    clasi = colores_nivel[nivel]
                     break
+            clasificacion.append(clasi)
         
         sensores_por_celda = []
         for _, celda in self.grid_cali.iterrows():
             poly = celda['geometry']
             count = sum(poly.contains(Point(x, y)) for x, y in self.nodos_iot_aleatorio)
             sensores_por_celda.append(count)
+
+        y = np.array(sensores_por_celda, dtype=float)
+        n = len(y)
+        y_sorted = np.sort(y)
+        suma_total = float(np.sum(y_sorted))
+        if suma_total == 0:
+            gini = 0.0
+        else:
+            i = np.arange(1, n + 1, dtype=float)
+            gini = (2.0 * np.sum(i * y_sorted)) / (n * suma_total) - (n + 1.0) / n
+            gini = max(0.0, min(1.0, gini))
 
         total_celdas = 0
         total_sensores = 0
@@ -1706,6 +1803,7 @@ def gtw_distance_aleatorio(self, max_intentos=100,
         # DataFrame por nodo
         df = pd.DataFrame({
             'id_nodo': np.arange(1, len(nodos) + 1),
+            'clasificacion': clasificacion,
             'id_gateway_logdistance': assignments_modelo + 1,
             'distancia_m': dist,
             'path_loss_db': path_loss_db,

@@ -371,10 +371,7 @@ class GeoreferenciaMapa:
         dentro = self.gdf_casos[self.gdf_casos.within(self.cali.geometry.iloc[0])]
         print(f"  • Casos dentro de Cali: {len(dentro):,}")
 
-        casos_dentro_cali = self.gdf_casos[
-            self.gdf_casos.within(self.cali.geometry.union_all())
-        ]
-        
+
         # Spatial join
         casos_con_celda = gpd.sjoin(self.gdf_casos, self.grid, how="left", predicate="within")
         casos_con_celda = casos_con_celda.dropna(subset=["grid_id"])

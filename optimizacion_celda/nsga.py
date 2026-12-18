@@ -1,8 +1,10 @@
 import osmnx as ox
 import geopandas as gpd
 import numpy as np
+import matplotlib
+matplotlib.use('Agg')
 import matplotlib.pyplot as plt
-from shapely.geometry import box
+from shapely.geometry import Polygon
 from pymoo.algorithms.moo.nsga2 import NSGA2
 from pymoo.optimize import minimize
 from pymoo.core.problem import ElementwiseProblem
@@ -63,95 +65,184 @@ for archivo, nombre in archivos_a_buscar:
         df = cargar_csv(archivo)
         if df is not None and len(df) > 0:
             datasets.append(df)
-            print(f"  ✓ {archivo}: {len(df):,} registros")
+            print(f"  {archivo}: {len(df):,} registros")
             archivos_cargados += 1
     else:
-        print(f"  - Ignorado (no existe): {archivo}")
+        print(f" (no existe): {archivo}")
 
-# También buscar cualquier otro CSV en la carpeta
-
-if archivos_cargados == 0:
-    print("\n✗ ERROR: No se encontró ningún archivo CSV válido")
-    exit()
 
 # Combinar todos los datasets
 df = pd.concat(datasets, ignore_index=True)
-print(f"\n✓ Total combinado: {len(df):,} registros")
+print(f"\n Total combinado: {len(df):,} registros")
 
 # ========== CARGAR MAPA DE CALI ==========
 print("\n[2/4] Cargando límites de Cali...")
-cali = ox.geocode_to_gdf("Santiago de Cali, Colombia")
-cali = cali.to_crs(3116)  # CRS métrico para Colombia
+cali = ox.geocode_to_gdf("Santiago de Cali, Colombia", which_result=2)
+cali = cali.to_crs(3116)
 
-try:
-    area_cali = cali.geometry.union_all()
-except AttributeError:
-    area_cali = cali.geometry.unary_union
+area_cali = cali.geometry.iloc[0]
 
-print("✓ Mapa de Cali cargado")
+print(" Mapa de Cali cargado")
 
 # ========== CREAR GEODATAFRAME ==========
-print("\n[3/4] Georeferenciando puntos...")
+print("\n[3/5] Georeferenciando puntos...")
 puntos = gpd.GeoDataFrame(
     df, 
     geometry=gpd.points_from_xy(df['x'], df['y']), 
     crs="EPSG:4326"
 )
 puntos = puntos.to_crs(3116)
-
-# Filtrar puntos dentro de Cali
 puntos = puntos[puntos.within(area_cali)]
-print(f"✓ Puntos dentro de Cali: {len(puntos):,}")
-
-if len(puntos) == 0:
-    print("✗ ERROR: No hay puntos dentro de Cali")
-    exit()
+print(f" Puntos dentro de Cali: {len(puntos):,}")
 
 # ========== FUNCIONES DE OPTIMIZACIÓN ==========
 def calcular_metricas(puntos_gdf, cali_gdf, h_m):
     """
-    Calcula métricas para optimización:
-    - f1: Varianza de densidad (homogeneidad espacial)
-    - f2: Número de celdas (costo computacional)
-    - f3: Porcentaje de celdas vacías (calidad del mapa)
+    Calcula las métricas de optimización utilizando una grilla hexagonal.
+
+    Parámetros
+    ----------
+    puntos_gdf : GeoDataFrame
+        Eventos georreferenciados dentro de Cali.
+    cali_gdf : GeoDataFrame
+        Polígono de los límites de Cali.
+    h_m : float
+        Longitud del lado de cada hexágono, en metros.
+
+    Retorna
+    -------
+    varianza : float
+        Varianza de la densidad de eventos por km².
+    num_celdas : float
+        Número total de hexágonos que intersectan Cali.
+    pct_vacias : float
+        Porcentaje de hexágonos sin eventos.
     """
+
+    # --------------------------------------------------
+    # 1. Obtener el área de Cali
+    # --------------------------------------------------
+    try:
+        area_cali_local = cali_gdf.geometry.union_all()
+    except AttributeError:
+        area_cali_local = cali_gdf.geometry.unary_union
+
     minx, miny, maxx, maxy = cali_gdf.total_bounds
-    
-    # Crear grilla métrica
-    x_coords = np.arange(minx, maxx + h_m, h_m)
-    y_coords = np.arange(miny, maxy + h_m, h_m)
-    
+
+    # --------------------------------------------------
+    # 2. Parámetros geométricos del hexágono
+    # --------------------------------------------------
+    lado = float(h_m)
+
+    # Distancia horizontal y vertical entre centros
+    dx = np.sqrt(3) * lado
+    dy = 1.5 * lado
+
     celdas = []
-    for x in x_coords[:-1]:
-        for y in y_coords[:-1]:
-            celda = box(x, y, x + h_m, y + h_m)
-            if celda.intersects(area_cali):
-                celdas.append(celda)
-    
+
+    # --------------------------------------------------
+    # 3. Generar centros de los hexágonos
+    # --------------------------------------------------
+    # Se amplían los límites para garantizar que también
+    # se generen los hexágonos que intersectan los bordes
+    # del área de Cali.
+
+    y_inicio = miny - lado
+    y_final = maxy + lado
+
+    x_inicio = minx - dx
+    x_final = maxx + dx
+
+    fila = 0
+    cy = y_inicio
+
+    while cy <= y_final:
+
+        # Desplazamiento horizontal alternado por fila
+        desplazamiento = (fila % 2) * (dx / 2)
+
+        cx = x_inicio + desplazamiento
+
+        while cx <= x_final:
+
+            # Vértices del hexágono regular
+            vertices = [
+                (
+                    cx + lado * np.cos(np.radians(30 + 60 * k)),
+                    cy + lado * np.sin(np.radians(30 + 60 * k))
+                )
+                for k in range(6)
+            ]
+
+            hexagono = Polygon(vertices)
+
+            # Conservar hexágonos que intersectan Cali.
+            # Se mantienen completos, sin recortarlos,
+            # para que todas las celdas tengan la misma área.
+            if hexagono.intersects(area_cali_local):
+                if hexagono.area > 0:
+                    celdas.append(hexagono)
+
+            cx += dx
+
+        cy += dy
+        fila += 1
+
+    # --------------------------------------------------
+    # 4. Verificar que se hayan generado celdas
+    # --------------------------------------------------
     if len(celdas) == 0:
         return float('inf'), float('inf'), 100.0
-    
-    grid = gpd.GeoDataFrame(geometry=celdas, crs=cali_gdf.crs)
-    
-    # Contar puntos por celda
-    join = gpd.sjoin(puntos_gdf, grid, how="inner", predicate="within")
+
+    grid = gpd.GeoDataFrame(
+        geometry=celdas,
+        crs=cali_gdf.crs
+    ).reset_index(drop=True)
+
+    # --------------------------------------------------
+    # 5. Contar eventos por hexágono
+    # --------------------------------------------------
+    join = gpd.sjoin(
+        puntos_gdf,
+        grid,
+        how="inner",
+        predicate="within"
+    )
+
     conteo = join.groupby("index_right").size()
-    
-    # Crear array completo con ceros para celdas vacías
-    conteo_completo = np.zeros(len(grid))
-    conteo_completo[conteo.index] = conteo.values
-    
-    # Calcular métricas
-    # f1: Varianza de densidad
-    densidad = conteo_completo / (h_m**2 / 1e6)  # eventos por km²
+
+    # Incluir también los hexágonos sin eventos
+    conteo_completo = np.zeros(len(grid), dtype=int)
+
+    conteo_completo[conteo.index.to_numpy(dtype=int)] = (
+        conteo.to_numpy(dtype=int)
+    )
+
+    # --------------------------------------------------
+    # 6. Calcular densidad de eventos por km²
+    # --------------------------------------------------
+    # Área teórica de un hexágono regular:
+    # A = (3 * sqrt(3) / 2) * lado²
+
+    area_hex_m2 = (3 * np.sqrt(3) / 2) * lado**2
+    area_hex_km2 = area_hex_m2 / 1e6
+
+    densidad = conteo_completo / area_hex_km2
+
     varianza = float(np.var(densidad))
-    
-    # f2: Número de celdas
+
+    # --------------------------------------------------
+    # 7. Número de celdas
+    # --------------------------------------------------
     num_celdas = float(len(grid))
-    
-    # f3: Porcentaje de celdas vacías
-    pct_vacias = float((conteo_completo == 0).sum() / len(grid) * 100)
-    
+
+    # --------------------------------------------------
+    # 8. Porcentaje de celdas vacías
+    # --------------------------------------------------
+    pct_vacias = float(
+        (conteo_completo == 0).sum() / len(grid) * 100
+    )
+
     return varianza, num_celdas, pct_vacias
 
 # ========== PROBLEMA DE OPTIMIZACIÓN ==========
@@ -215,7 +306,7 @@ n_generaciones = 8
 total_evaluaciones = pop_size * n_generaciones
 soluciones_pareto = len(X)
 
-print(f"\n📊 Información del algoritmo NSGA-II:")
+print(f"\n Información del algoritmo NSGA-II:")
 print(f"   • Tamaño de población: {pop_size}")
 print(f"   • Número de generaciones: {n_generaciones}")
 print(f"   • Total de evaluaciones: {total_evaluaciones}")
@@ -251,13 +342,13 @@ print("\n" + "=" * 70)
 print("SELECCIÓN DE SOLUCIÓN ÓPTIMA DEL FRENTE DE PARETO")
 print("=" * 70)
 
-print(f"\n📊 Configuración del algoritmo NSGA-II:")
+print(f"\n Configuración del algoritmo NSGA-II:")
 print(f"   • Tamaño de población: {pop_size}")
 print(f"   • Número de generaciones: {n_generaciones}")
 print(f"   • Evaluaciones totales: {total_evaluaciones}")
 print(f"   • Soluciones en frente de Pareto: {soluciones_pareto}")
 
-print(f"\n🔍 Criterios de selección de la solución final:")
+print(f"\n Criterios de selección de la solución final:")
 print(f"   1. Eventos por celda: entre 5 y 15 (ideal: 8)")
 print(f"   2. Celdas vacías: < 70%")
 print(f"   3. Número de celdas: razonable para visualización")
@@ -269,16 +360,16 @@ validas = resultados_df[
     (resultados_df['pct_vacias'] < 70)
 ]
 
-print(f"\n   ✓ Soluciones que cumplen criterios estrictos: {len(validas)}")
+print(f"\n Soluciones que cumplen criterios estrictos: {len(validas)}")
 
 if len(validas) == 0:
-    print(f"   ⚠️  Ninguna solución cumple criterios estrictos, relajando...")
+    print(f"   Ninguna solución cumple criterios estrictos, relajando...")
     # Si no hay soluciones que cumplan criterios estrictos, relajar
     validas = resultados_df[
         (resultados_df['eventos_x_celda'] >= 3) & 
         (resultados_df['pct_vacias'] < 75)
     ]
-    print(f"   ✓ Soluciones con criterios relajados: {len(validas)}")
+    print(f"  Soluciones con criterios relajados: {len(validas)}")
 
 if len(validas) > 0:
     # Elegir la que tenga eventos/celda más cercano a diez (valor ideal)
@@ -292,11 +383,11 @@ else:
     mejor = resultados_df.loc[mejor_idx]
     criterio_usado = "máximo eventos/celda (fallback)"
 
-print(f"\n   🎯 Solución seleccionada por: {criterio_usado}")
-print(f"   📍 Distancia al ideal (8 eventos/celda): {abs(mejor['eventos_x_celda'] - 8):.2f}")
+print(f"\n   Solución seleccionada por: {criterio_usado}")
+print(f"   Distancia al ideal (8 eventos/celda): {abs(mejor['eventos_x_celda'] - 8):.2f}")
 
 print("\n" + "=" * 70)
-print("★ RECOMENDACIÓN ÓPTIMA ★")
+print(" RECOMENDACIÓN ÓPTIMA ")
 print("=" * 70)
 print(f"Tamaño de celda:     {mejor['h']:.1f} metros")
 print(f"Número de celdas:    {mejor['n_celdas']:,}")
@@ -365,10 +456,13 @@ ax4.grid(True, alpha=0.3)
 plt.suptitle(f'Optimización Multi-Objetivo - Tamaño Óptimo: {mejor["h"]:.0f}m', 
              fontsize=14, weight='bold', y=0.995)
 plt.tight_layout()
-plt.show()
+fig_path = os.path.join(os.path.dirname(__file__), 'resultados_optimizacion_nsga.png')
+fig.savefig(fig_path, dpi=300, bbox_inches='tight')
+plt.close(fig)
+print(f"Grafica comparativa guardada en: {fig_path}")
 
 print("\n" + "=" * 70)
-print("✓ OPTIMIZACIÓN COMPLETADA")
+print(" OPTIMIZACIÓN COMPLETADA")
 print("=" * 70)
 print(f"\nResumen:")
 print(f"  • Total de eventos analizados: {len(puntos):,}")
@@ -392,6 +486,6 @@ config = {
     'metodo': 'NSGA II',
 }
 
-out_config = resultados_dir / "nsgacelda.json"
+out_config = resultados_dir / "nsgacelda2.json"
 out_config.write_text(json.dumps(config, indent=2))
-print(f"✓ Exportado: {out_config}")
+print(f" Exportado: {out_config}")

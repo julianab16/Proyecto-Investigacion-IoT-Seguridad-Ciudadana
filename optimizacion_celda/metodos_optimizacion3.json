@@ -1,0 +1,10 @@
+{
+  "Gaussian Process": {
+    "h_optimo": 164.65658995706806,
+    "score_optimo": 727.3666591383376
+  },
+  "Random Forest": {
+    "h_optimo": 169.3700315892974,
+    "score_optimo": 733.5123429861329
+  }
+}
