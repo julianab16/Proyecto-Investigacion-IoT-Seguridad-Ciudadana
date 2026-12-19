@@ -667,7 +667,7 @@ class GeoreferenciaMapa:
         fig.subplots_adjust(left=0.015, right=0.985, top=0.88, bottom=0.15, wspace=0.04)
 
         if output_path is None:
-            output_path = Path(__file__).resolve().parent / "images" / "Experimento" / "panel_comparativo_generoB.png"
+            output_path = Path(__file__).resolve().parent / "images" / "panel_comparativo_generoB.png"
         else:
             output_path = Path(output_path)
         output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -761,7 +761,7 @@ class GeoreferenciaMapa:
         if output_path is None:
             output_path = (
                 Path(__file__).resolve().parent
-                / "images" / "Experimento" / "resultados_metricas_generoB.csv"
+                / "images" / "resultados_metricas_generoB.csv"
             )
         return guardar_metricas_escenarios_csv(resultados, output_path)
 
@@ -776,7 +776,7 @@ class GeoreferenciaMapa:
         self.mostrar_distribucion_delitos()
         self.georreferenciar_y_calcular_scores()
         self.clasificar_niveles_inseguridad()
-        self.visualizar_mapa()
+        #self.visualizar_mapa()
         self.guardar_panel_comparativo_resoluciones()
         
         self.calcular_metricas_por_escenario()
@@ -827,25 +827,3 @@ if __name__ == "__main__":
     mapa = GeoreferenciaMapa(archivos_especificos, PESOS_DELITOS, mejorcelda, bbox=BBOX)
     mapa.ejecutar_pipeline_completo()
 
-
-    # Seleccionar solo las columnas que realmente necesitas
-    columns_to_keep = [
-        'grid_id',
-        'nivel_inseguridad',
-        'indice_inseguridad',
-        'score_raw',
-        'num_eventos',
-        'geometry',
-        'lon',
-        'lat',
-        "bbox_west",
-        "bbox_south",
-        "bbox_east",
-        "bbox_north"
-    ]
-
-    # Filtrar y hacer copia (evita problemas de referencia)
-    grid_export = mapa.grid_cali[columns_to_keep].copy()
-
-    # Asegurar geometrías válidas
-    grid_export = grid_export[grid_export.geometry.is_valid]

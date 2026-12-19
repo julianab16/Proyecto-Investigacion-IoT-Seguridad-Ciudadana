@@ -11,8 +11,8 @@ import matplotlib.pyplot as plt
 import matplotlib.colors as mcolors
 from pathlib import Path
 import libpysal, warnings, contextlib, builtins, sys, os, logging
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from metricas import calcular_entropia_shannon_vecindario, calcular_getis_ord_gi_star, calcular_gini_espacial, calcular_gradiente_espacial, calcular_hci_bci, calcular_indice_densidad_relativa, calcular_moran_i, guardar_metricas_escenarios_csv
-
 class GeoreferenciaMapa:
     def __init__(self, archivos_especificos, PESOS_DELITOS, mejorcelda, bbox=None):
         """
@@ -470,7 +470,8 @@ class GeoreferenciaMapa:
         # Estadísticas
         print(f"\n   Distribución de celdas por nivel:")
         for nivel in range(6):
-            etiquetas = ['Sin datos', 'Muy Bajo', 'Bajo', 'Medio', 'Alto', 'Muy Alto']
+            etiquetas = ["No data", "Very low", "Low", "Medium", "High", "Very high"]
+
             count = (self.grid_cali["nivel_inseguridad"] == nivel).sum()
             pct = (count / len(self.grid_cali)) * 100 if len(self.grid_cali) > 0 else 0
             print(f"    {etiquetas[nivel]:<12}: {count:>4} celdas ({pct:>5.1f}%)")
@@ -561,7 +562,7 @@ class GeoreferenciaMapa:
         plt.grid(True, alpha=0.5, linestyle='--')
         
         # Guardar mapa completo (con todos los elementos)
-        out_path_completo = images_dir /  "Experimento" / "mapa_calor_genero_cali_20232024.pdf"
+        out_path_completo = images_dir  / "mapa_calor_genero_cali_20232024.pdf"
         plt.savefig(out_path_completo, format='pdf', bbox_inches='tight')
         print(f" Mapa completo guardado: {out_path_completo.name}")
 
@@ -675,7 +676,7 @@ class GeoreferenciaMapa:
             ax.set_title(f"h = {lado_hex} m", fontsize=11, pad=5)
             ax.set_axis_off()
 
-        etiquetas = ["Sin datos", "Muy bajo", "Bajo", "Medio", "Alto", "Muy alto"]
+        etiquetas = ["No data", "Very low", "Low", "Medium", "High", "Very high"]
         fig.legend(
             handles=[
                 plt.Rectangle((0, 0), 1, 1, facecolor=colores[i], edgecolor="black", label=etiquetas[i])
@@ -721,7 +722,7 @@ class GeoreferenciaMapa:
         if output_path is None:
             output_path = (
                 Path(__file__).resolve().parent
-                / "images" / "Experimento" / "resultados_metricas_2023_2024.csv"
+                / "images" / "resultados_metricas_2023_2024.csv"
             )
         # El exportador actual escribe una fila por entrada; esta es la unica configuracion.
         return guardar_metricas_escenarios_csv(
@@ -739,12 +740,12 @@ class GeoreferenciaMapa:
         self.mostrar_distribucion_delitos()
         self.georreferenciar_y_calcular_scores()
         self.clasificar_niveles_inseguridad()
-        self.visualizar_mapa()
+        #self.visualizar_mapa()
         self.guardar_panel_comparativo_resoluciones()
 
         self.calcular_metricas()
 
-        
+
         # Calcular métricas espaciales
         #gini_results = self.calcular_gini_espacial()
         #moran_results = self.calcular_moran_i()
@@ -799,56 +800,3 @@ if __name__ == "__main__":
     # Crear instancia y ejecutar
     mapa = GeoreferenciaMapa(archivos_especificos, PESOS_DELITOS, mejorcelda, bbox=BBOX)
     mapa.ejecutar_pipeline_completo()
-
-    # Exportar grid_cali a GeoJSON
-    output_path = Path("images") / "grid_cali.geojson"
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-
-    print(f"\n{'='*80}")
-    print(f"EXPORTING HEXAGONAL GRID TO GEOJSON")
-    print(f"{'='*80}")
-    print(f"Saving grid_cali ({len(mapa.grid_cali)} cells) to: {output_path}")
-
-    # Seleccionar solo las columnas que realmente necesitas
-    columns_to_keep = [
-        'grid_id',
-        'nivel_inseguridad',
-        'indice_inseguridad',
-        'score_raw',
-        'num_eventos',
-        'geometry',
-        'lon',
-        'lat',
-        "bbox_west",
-        "bbox_south",
-        "bbox_east",
-        "bbox_north"
-    ]
-
-    # Filtrar y hacer copia (evita problemas de referencia)
-    grid_export = mapa.grid_cali[columns_to_keep].copy()
-
-    # Asegurar geometrías válidas
-    grid_export = grid_export[grid_export.geometry.is_valid]
-
-    # Guardar con Fiona (engine='fiona' evita problemas de tipos con pyogrio)
-    try:
-        grid_export.to_file(output_path, driver='GeoJSON', engine='fiona')
-    except Exception as e:
-        print(f"Error con engine='fiona': {e}")
-        # Fallback: usar el método manual con __geo_interface__ (más lento pero seguro)
-        geojson_data = grid_export.__geo_interface__
-        with open(output_path, 'w', encoding='utf-8') as f:
-            json.dump(geojson_data, f, ensure_ascii=False, indent=2)
-
-    print(f"\nGrid properties:")
-    print(f"Total cells: {len(grid_export)}")
-    print(f"Insecurity index range: {grid_export['indice_inseguridad'].min():.2f} - {grid_export['indice_inseguridad'].max():.2f}")
-    print(f"{'='*80}\n")
-
-    # Guardar grid_cali en pickle (preserva geometrías y CRS)
-    import pickle
-    pickle_path = Path("pipeline") / "grid_cali.pkl"
-    with open(pickle_path, 'wb') as f:
-        pickle.dump(mapa.grid_cali, f)
-    print(f"Grid guardado en pickle: {pickle_path}")

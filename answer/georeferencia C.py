@@ -671,7 +671,7 @@ class GeoreferenciaMapa:
         fig.subplots_adjust(left=0.02, right=0.98, top=0.97, bottom=0.09, wspace=0.04, hspace=0.06)
 
         if output_path is None:
-            output_path = Path(__file__).resolve().parent / "images" / "Experimento" / "panel_comparativo_conjuntoC.png"
+            output_path = Path(__file__).resolve().parent / "images"  / "panel_comparativo_conjuntoC.png"
         else:
             output_path = Path(output_path)
         output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -767,7 +767,7 @@ class GeoreferenciaMapa:
         if output_path is None:
             output_path = (
                 Path(__file__).resolve().parent
-                / "images" / "Experimento" / "resultados_metricas_conjuntasC.csv"
+                / "images" / "resultados_metricas_conjuntasC.csv"
             )
         return guardar_metricas_escenarios_csv(resultados, output_path)
 
@@ -782,7 +782,7 @@ class GeoreferenciaMapa:
         self.mostrar_distribucion_delitos()
         self.georreferenciar_y_calcular_scores()
         self.clasificar_niveles_inseguridad()
-        self.visualizar_mapa()
+        #self.visualizar_mapa()
         self.guardar_panel_comparativo_resoluciones()
         
         self.calcular_metricas_por_escenario()
@@ -832,49 +832,3 @@ if __name__ == "__main__":
     # Crear instancia y ejecutar
     mapa = GeoreferenciaMapa(archivos_especificos, PESOS_DELITOS, mejorcelda, bbox=BBOX)
     mapa.ejecutar_pipeline_completo()
-
-    # Exportar grid_cali a GeoJSON
-    output_path = Path("images") / "grid_cali.geojson"
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-
-    print(f"\n{'='*80}")
-    print(f"EXPORTING HEXAGONAL GRID TO GEOJSON")
-    print(f"{'='*80}")
-    print(f"Saving grid_cali ({len(mapa.grid_cali)} cells) to: {output_path}")
-
-    # Seleccionar solo las columnas que realmente necesitas
-    columns_to_keep = [
-        'grid_id',
-        'nivel_inseguridad',
-        'indice_inseguridad',
-        'score_raw',
-        'num_eventos',
-        'geometry',
-        'lon',
-        'lat',
-        "bbox_west",
-        "bbox_south",
-        "bbox_east",
-        "bbox_north"
-    ]
-
-    # Filtrar y hacer copia (evita problemas de referencia)
-    grid_export = mapa.grid_cali[columns_to_keep].copy()
-
-    # Asegurar geometrías válidas
-    grid_export = grid_export[grid_export.geometry.is_valid]
-
-    # Guardar con Fiona (engine='fiona' evita problemas de tipos con pyogrio)
-    try:
-        grid_export.to_file(output_path, driver='GeoJSON', engine='fiona')
-    except Exception as e:
-        print(f"Error con engine='fiona': {e}")
-        # Fallback: usar el método manual con __geo_interface__ (más lento pero seguro)
-        geojson_data = grid_export.__geo_interface__
-        with open(output_path, 'w', encoding='utf-8') as f:
-            json.dump(geojson_data, f, ensure_ascii=False, indent=2)
-
-    print(f"\nGrid properties:")
-    print(f"Total cells: {len(grid_export)}")
-    print(f"Insecurity index range: {grid_export['indice_inseguridad'].min():.2f} - {grid_export['indice_inseguridad'].max():.2f}")
-    print(f"{'='*80}\n")
