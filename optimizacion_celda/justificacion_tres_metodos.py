@@ -10,9 +10,7 @@ import pandas as pd
 import warnings
 import json
 from pathlib import Path
-
 warnings.filterwarnings('ignore')
-
 
 print("=" * 80)
 print(" " * 10 + "JUSTIFICACION DEL TAMANO OPTIMO - COMPARACION DE 3 METODOS")
@@ -65,12 +63,11 @@ for archivo in archivos_a_buscar:
             datasets.append(df)
             archivos_cargados += 1
 
-
 df = pd.concat(datasets, ignore_index=True)
-print(f"[OK] Total combinado: {len(df):,} registros")
+print(f" Total combinado: {len(df):,} registros")
 
 # ========== CARGAR MAPA DE CALI ==========
-print("\n[2/5] Cargando limites de Cali...")
+print("\n Cargando limites de Cali...")
 cali = ox.geocode_to_gdf("Santiago de Cali, Colombia", which_result=2)
 cali = cali.to_crs(3116)
 
@@ -84,7 +81,7 @@ cali = gpd.overlay(cali, bbox_gdf, how="intersection")
 area_cali = cali.geometry.union_all()
 
 
-print("[OK] Mapa de Cali cargado")
+print(" Mapa de Cali cargado")
 
 # ========== CREAR GEODATAFRAME ==========
 print("\n[3/5] Georeferenciando puntos...")
@@ -94,8 +91,10 @@ puntos = gpd.GeoDataFrame(
     crs="EPSG:4326"
 )
 puntos = puntos.to_crs(3116)
+area_cali = cali.geometry.union_all()
+
 #puntos = puntos[puntos.within(area_cali)]
-print(f"[OK] Puntos dentro de Cali: {len(puntos):,}")
+print(f" Puntos dentro de Cali: {len(puntos):,}")
 
 n_eventos_total = len(puntos)
 

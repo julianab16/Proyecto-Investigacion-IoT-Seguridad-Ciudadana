@@ -193,18 +193,18 @@ def calcular_moran_i(self, variable='num_eventos'):
     from libpysal.weights import KNN
 
     # Pesos espaciales (Queen/Rook) y fallback a KNN si hay islas
-    w = self._crear_pesos()
-    if len(w.islands) > 0 or w.mean_neighbors < 1.0:
+    w_ij_sp = self._crear_pesos()
+    if len(w_ij_sp.islands) > 0 or w_ij_sp.mean_neighbors < 1.0:
         for k in (8, 10, 12, 15, 20):
-            wk = KNN.from_dataframe(self.grid_cali, k=k, use_index=True)
-            if len(wk.islands) == 0 and wk.mean_neighbors >= 1.0:
-                w = wk
+            w_ij_sp_knn = KNN.from_dataframe(self.grid_cali, k=k, use_index=True)
+            if len(w_ij_sp_knn.islands) == 0 and w_ij_sp_knn.mean_neighbors >= 1.0:
+                w_ij_sp = w_ij_sp_knn
                 print(f"Pesos KNN usados (k={k}) para evitar islas")
                 break
-    w.transform = 'r'
+    w_ij_sp.transform = 'r'
     y = self.grid_cali[variable].values.astype(float)
     # Moran's I (z-normal y permutaciones para p-valor robusto)
-    moran = Moran(y, w, permutations=999)
+    moran = Moran(y, w_ij_sp, permutations=999)
     z_score = (moran.I - moran.EI) / np.sqrt(moran.VI_norm)
 
     if abs(z_score) > 2.58:
@@ -244,8 +244,8 @@ def calcular_moran_i(self, variable='num_eventos'):
         'significancia_nivel': sig_nivel,
         'interpretacion': interpretacion,
         'patron_espacial': patron,
-        'n_vecindarios': w.n,
-        'vecinos_promedio': round(w.mean_neighbors, 2),
+        'n_vecindarios': w_ij_sp.n,
+        'vecinos_promedio': round(w_ij_sp.mean_neighbors, 2),
             'variable_analizada': variable
     }
 
@@ -254,7 +254,7 @@ def calcular_moran_i(self, variable='num_eventos'):
     print(f"  Moran I: {moran.I:.4f} {sig_nivel} | E[I]: {moran.EI:.4f}")
     print(f"  Z-score: {z_score:.4f} | p_norm: {moran.p_norm:.6f} | p_perm: {moran.p_sim:.6f}")
     print(f"  Interpretación: {interpretacion} ({patron})")
-    print(f"  Vecinos promedio: {w.mean_neighbors:.2f}")
+    print(f"  Vecinos promedio: {w_ij_sp.mean_neighbors:.2f}")
     print("="*70)
 
     return resultados
@@ -269,15 +269,15 @@ def calcular_getis_ord_gi_star(self, variable='num_eventos'):
     from libpysal.weights import KNN
 
     # Usar matriz de pesos silenciosa (Queen/Rook)
-    w = self._crear_pesos()
+    w_ij_sp = self._crear_pesos()
 
     # Fallback a KNN si hay islas o pocos vecinos promedio
-    if len(w.islands) > 0 or w.mean_neighbors < 1.0:
+    if len(w_ij_sp.islands) > 0 or w_ij_sp.mean_neighbors < 1.0:
         # Aumentar k hasta eliminar islas (límite 20)
         for k in (8, 10, 12, 15, 20):
-            wk = KNN.from_dataframe(self.grid_cali, k=k, use_index=True)
-            if len(wk.islands) == 0 and wk.mean_neighbors >= 1.0:
-                w = wk
+            w_ij_sp_knn = KNN.from_dataframe(self.grid_cali, k=k, use_index=True)
+            if len(w_ij_sp_knn.islands) == 0 and w_ij_sp_knn.mean_neighbors >= 1.0:
+                w_ij_sp = w_ij_sp_knn
                 print(f"Pesos KNN usados (k={k}) para evitar islas")
                 break
         else:
@@ -308,13 +308,13 @@ def calcular_getis_ord_gi_star(self, variable='num_eventos'):
         }
 
     # Transformar pesos y calcular Gi*
-    w.transform = 'r'
+    w_ij_sp.transform = 'r'
     # esda 2.9 aun usa np.row_stack internamente; NumPy reciente lo retiro.
     row_stack_original = getattr(np, 'row_stack', None)
     if row_stack_original is None:
         np.row_stack = np.vstack
     try:
-        gi_star = G_Local(y, w, star=True, permutations=999)
+        gi_star = G_Local(y, w_ij_sp, star=True, permutations=999)
     finally:
         if row_stack_original is None:
             del np.row_stack
@@ -408,67 +408,67 @@ def calcular_hci_bci(self, variable='num_eventos'):
     w = self._crear_pesos()
     w.transform = 'r'
 
-    eventos = self.grid_cali[variable].values.astype(float)
+    n_i_h = self.grid_cali[variable].values.astype(float)
 
     # Estadísticas
-    n_mean = np.mean(eventos)
-    n_std = np.std(eventos)
-    n_median = np.median(eventos)
+    E_bar = np.mean(n_i_h)
+    sigma_E = np.std(n_i_h)
+    n_median = np.median(n_i_h)
 
-    print(f" Eventos medios por celda: {n_mean:.2f}")
-    print(f" Desviación estándar: {n_std:.2f}")
+    print(f" Eventos medios por celda: {E_bar:.2f}")
+    print(f" Desviación estándar: {sigma_E:.2f}")
     print(f" Mediana: {n_median:.2f}")
 
     # HCI/BCI como z-scores unilaterales
-    hci = np.zeros(len(eventos))
-    bci = np.zeros(len(eventos))
+    HCI_i = np.zeros(len(n_i_h))
+    BCI_i = np.zeros(len(n_i_h))
 
-    if n_std > 0:
-        mask_hot = eventos > n_mean
-        hci[mask_hot] = (eventos[mask_hot] - n_mean) / n_std
+    if sigma_E > 0:
+        mask_HCI = n_i_h > E_bar
+        HCI_i[mask_HCI] = (n_i_h[mask_HCI] - E_bar) / sigma_E
 
-        mask_cold = eventos < n_mean
-        bci[mask_cold] = (n_mean - eventos[mask_cold]) / n_std
+        mask_BCI = n_i_h < E_bar
+        BCI_i[mask_BCI] = (E_bar - n_i_h[mask_BCI]) / sigma_E
 
     # Guardar resultados
-    self.grid_cali['hci'] = hci
-    self.grid_cali['bci'] = bci
+    self.grid_cali['hci'] = HCI_i
+    self.grid_cali['bci'] = BCI_i
 
     # Clasificación por intensidad (en std)
-    hci_class = np.zeros(len(hci), dtype=int)
-    hci_class[(hci > 0.5) & (hci <= 1.5)] = 1
-    hci_class[(hci > 1.5) & (hci <= 2.5)] = 2
-    hci_class[hci > 2.5] = 3
+    HCI_class = np.zeros(len(HCI_i), dtype=int)
+    HCI_class[(HCI_i > 0.5) & (HCI_i <= 1.5)] = 1
+    HCI_class[(HCI_i > 1.5) & (HCI_i <= 2.5)] = 2
+    HCI_class[HCI_i > 2.5] = 3
 
-    bci_class = np.zeros(len(bci), dtype=int)
-    bci_class[(bci > 0.5) & (bci <= 1.5)] = 1
-    bci_class[(bci > 1.5) & (bci <= 2.5)] = 2
-    bci_class[bci > 2.5] = 3
+    BCI_class = np.zeros(len(BCI_i), dtype=int)
+    BCI_class[(BCI_i > 0.5) & (BCI_i <= 1.5)] = 1
+    BCI_class[(BCI_i > 1.5) & (BCI_i <= 2.5)] = 2
+    BCI_class[BCI_i > 2.5] = 3
 
-    self.grid_cali['hci_class'] = hci_class
-    self.grid_cali['bci_class'] = bci_class
+    self.grid_cali['hci_class'] = HCI_class
+    self.grid_cali['bci_class'] = BCI_class
 
-    total_celdas = len(self.grid_cali)
-    hci_muy_alto = (hci_class == 3).sum()
-    hci_alto = (hci_class == 2).sum()
-    hci_moderado = (hci_class == 1).sum()
-    hci_total = hci_muy_alto + hci_alto + hci_moderado
+    N_h = len(self.grid_cali)
+    HCI_very_high = (HCI_class == 3).sum()
+    HCI_high = (HCI_class == 2).sum()
+    HCI_moderate = (HCI_class == 1).sum()
+    HCI_total = HCI_very_high + HCI_high + HCI_moderate
 
-    bci_muy_alto = (bci_class == 3).sum()
-    bci_alto = (bci_class == 2).sum()
-    bci_moderado = (bci_class == 1).sum()
-    bci_total = bci_muy_alto + bci_alto + bci_moderado
+    BCI_very_high = (BCI_class == 3).sum()
+    BCI_high = (BCI_class == 2).sum()
+    BCI_moderate = (BCI_class == 1).sum()
+    BCI_total = BCI_very_high + BCI_high + BCI_moderate
 
-    normal = (hci_class == 0) & (bci_class == 0)
+    normal = (HCI_class == 0) & (BCI_class == 0)
     normal_count = int(normal.sum())
 
-    pct_hci = (hci_total / total_celdas) * 100
-    pct_bci = (bci_total / total_celdas) * 100
-    pct_normal = (normal_count / total_celdas) * 100
+    pct_hci = (HCI_total / N_h) * 100
+    pct_bci = (BCI_total / N_h) * 100
+    pct_normal = (normal_count / N_h) * 100
 
     # Top 10 hot clusters y promedio de vecinos
     top_n = 10
-    top_hci_idx = np.argsort(hci)[-top_n:][::-1]
+    top_hci_idx = np.argsort(HCI_i)[-top_n:][::-1]
 
     # Mapeo entre índice de DataFrame y posición
     index_list = list(self.grid_cali.index)
@@ -477,7 +477,7 @@ def calcular_hci_bci(self, variable='num_eventos'):
 
     lag_eventos = []
     for pos in top_hci_idx:
-        if hci[pos] > 0.5:
+        if HCI_i[pos] > 0.5:
             idx_label = pos_index[pos]
             neigh_labels = w.neighbors.get(idx_label, [])
             neigh_pos = [index_pos[n] for n in neigh_labels if n in index_pos]
@@ -487,32 +487,32 @@ def calcular_hci_bci(self, variable='num_eventos'):
                 lag_eventos.append(0.0)
 
     resultados = {
-        'total_celdas': total_celdas,
+        'total_celdas': N_h,
         'variable_analizada': variable,
         'eventos_estadisticas': {
-            'media': round(n_mean, 4),
-            'std': round(n_std, 4),
+            'media': round(E_bar, 4),
+            'std': round(sigma_E, 4),
             'mediana': round(n_median, 4),
-            'min': round(float(np.min(eventos)), 4),
-            'max': round(float(np.max(eventos)), 4)
+            'min': round(float(np.min(n_i_h)), 4),
+            'max': round(float(np.max(n_i_h)), 4)
         },
         'hot_clusters': {
-            'total': int(hci_total),
+            'total': int(HCI_total),
             'porcentaje': round(pct_hci, 2),
-            'muy_alto': int(hci_muy_alto),
-            'alto': int(hci_alto),
-            'moderado': int(hci_moderado),
-            'hci_max': round(float(np.max(hci)), 4),
-            'hci_mean': round(float(np.mean(hci[hci > 0])) if np.any(hci > 0) else 0.0, 4)
+            'muy_alto': int(HCI_very_high),
+            'alto': int(HCI_high),
+            'moderado': int(HCI_moderate),
+            'hci_max': round(float(np.max(HCI_i)), 4),
+            'hci_mean': round(float(np.mean(HCI_i[HCI_i > 0])) if np.any(HCI_i > 0) else 0.0, 4)
         },
         'background_clusters': {
-            'total': int(bci_total),
+            'total': int(BCI_total),
             'porcentaje': round(pct_bci, 2),
-            'muy_alto': int(bci_muy_alto),
-            'alto': int(bci_alto),
-            'moderado': int(bci_moderado),
-            'bci_max': round(float(np.max(bci)), 4),
-            'bci_mean': round(float(np.mean(bci[bci > 0])) if np.any(bci > 0) else 0.0, 4)
+            'muy_alto': int(BCI_very_high),
+            'alto': int(BCI_high),
+            'moderado': int(BCI_moderate),
+            'bci_max': round(float(np.max(BCI_i)), 4),
+            'bci_mean': round(float(np.mean(BCI_i[BCI_i > 0])) if np.any(BCI_i > 0) else 0.0, 4)
         },
         'normal': {
             'total': normal_count,
@@ -522,10 +522,10 @@ def calcular_hci_bci(self, variable='num_eventos'):
     }
 
     for i, pos in enumerate(top_hci_idx):
-        if hci[pos] > 0.5:
+        if HCI_i[pos] > 0.5:
             resultados['top_hot_clusters'].append({
                 'celda_id': int(self.grid_cali.iloc[pos]['grid_id']),
-                'hci': round(float(hci[pos]), 4),
+                'hci': round(float(HCI_i[pos]), 4),
                 'valor_analizado': round(float(self.grid_cali.iloc[pos][variable]), 4),
                 'eventos_vecinos_promedio': round(lag_eventos[i], 2) if i < len(lag_eventos) else 0.0
             })
@@ -533,9 +533,9 @@ def calcular_hci_bci(self, variable='num_eventos'):
     # Output
     print("\n" + "="*70)
     print(" HCI/BCI con num_eventos (conteo de delitos)")
-    print(f" Media eventos/celda: {n_mean:.2f} | STD: {n_std:.2f} | Mediana: {n_median:.2f}")
-    print(f" Hot clusters: {hci_total} ({pct_hci:.1f}%) | HCI max: {np.max(hci):.4f}")
-    print(f" Background clusters: {bci_total} ({pct_bci:.1f}%) | BCI max: {np.max(bci):.4f}")
+    print(f" Media eventos/celda: {E_bar:.2f} | STD: {sigma_E:.2f} | Mediana: {n_median:.2f}")
+    print(f" Hot clusters: {HCI_total} ({pct_hci:.1f}%) | HCI max: {np.max(HCI_i):.4f}")
+    print(f" Background clusters: {BCI_total} ({pct_bci:.1f}%) | BCI max: {np.max(BCI_i):.4f}")
     print(f" Normal: {normal_count} ({pct_normal:.1f}%)")
     print("="*70)
 
@@ -561,102 +561,102 @@ def calcular_indice_densidad_relativa(self, gpd):
     casos_con_celda = gpd.sjoin(self.gdf_casos, self.grid, how="left", predicate="within").dropna(subset=["grid_id"])
 
     # Categorías y pesos
-    categorias = sorted(casos_con_celda['categoria'].dropna().astype(str).unique())
-    pesos = np.array([
-        self.PESOS_DELITOS.get(cat, {'peso_total': 1.0})['peso_total']
-        for cat in categorias
+    crime_types = sorted(casos_con_celda['categoria'].dropna().astype(str).unique())
+    w_j_crime = np.array([
+        self.crime_weights.get(cat, {'w_j_crime': 1.0})['w_j_crime']
+        for cat in crime_types
     ], dtype=float)
 
     # Tabla de conteos por celda y categoría
     tabla = casos_con_celda.groupby(['grid_id', 'categoria']).size().unstack(fill_value=0)
-    for cat in categorias:
+    for cat in crime_types:
         if cat not in tabla.columns:
             tabla[cat] = 0
-    tabla = tabla[categorias]
+    tabla = tabla[crime_types]
     tabla = tabla.reindex(self.grid_cali['grid_id'].values, fill_value=0)
 
-    counts = tabla.to_numpy(dtype=float)              # [n_celdas, K]
-    n_celdas, K = counts.shape
+    N_ij = tabla.to_numpy(dtype=float)              # [n_celdas, K]
+    N_h, J_crime = N_ij.shape
 
     # Índices para recorrer vecinos
     index_list = list(self.grid_cali.index)
     index_pos = {idx: pos for pos, idx in enumerate(index_list)}
 
     # Promedio de vecinos por categoría
-    vecinos_mean_cat = np.zeros((n_celdas, K), dtype=float)
+    N_ij_neigh_mean = np.zeros((N_h, J_crime), dtype=float)
 
     for idx in index_list:
         pos = index_pos[idx]
         vecinos = w.neighbors.get(idx, [])
         pos_vecinos = [index_pos[v] for v in vecinos if v in index_pos]
         if len(pos_vecinos) > 0:
-            vecinos_mean_cat[pos, :] = counts[pos_vecinos, :].mean(axis=0)
+            N_ij_neigh_mean[pos, :] = N_ij[pos_vecinos, :].mean(axis=0)
         else:
             # Sin vecinos → usar el propio conteo para no sesgar
-            vecinos_mean_cat[pos, :] = counts[pos, :]
+            N_ij_neigh_mean[pos, :] = N_ij[pos, :]
 
     # IDR total ponderado por PESOS_DELITOS
-    suma_ponderada = (counts * pesos).sum(axis=1)                  # S_i
-    vecinos_mean_ponderado = (vecinos_mean_cat * pesos).sum(axis=1)
-    std_global = float(np.std(suma_ponderada))
+    R_i_risk = (N_ij * w_j_crime).sum(axis=1)                  # S_i
+    R_neigh_mean_i = (N_ij_neigh_mean * w_j_crime).sum(axis=1)
+    sigma_R = float(np.std(R_i_risk))
 
-    if std_global > 0:
-        idr_total = (suma_ponderada - vecinos_mean_ponderado) / std_global
+    if sigma_R > 0:
+        RDI_i = (R_i_risk - R_neigh_mean_i) / sigma_R
     else:
-        idr_total = np.zeros(n_celdas, dtype=float)
+        RDI_i = np.zeros(N_h, dtype=float)
 
     # Clasificación del IDR total
-    idr_abs = np.abs(idr_total)
-    idr_class = np.zeros(n_celdas, dtype=int)
-    idr_class[(idr_abs > 0.5) & (idr_abs <= 1.5)] = 1
-    idr_class[(idr_abs > 1.5) & (idr_abs <= 2.5)] = 2
-    idr_class[idr_abs > 2.5] = 3
+    RDI_abs_i = np.abs(RDI_i)
+    RDI_class = np.zeros(N_h, dtype=int)
+    RDI_class[(RDI_abs_i > 0.5) & (RDI_abs_i <= 1.5)] = 1
+    RDI_class[(RDI_abs_i > 1.5) & (RDI_abs_i <= 2.5)] = 2
+    RDI_class[RDI_abs_i > 2.5] = 3
 
     # IDR por categoría (no ponderado, por claridad)
-    idr_por_categoria = {}
-    for j, cat in enumerate(categorias):
-        std_k = float(np.std(counts[:, j]))
-        if std_k > 0:
-            idr_k = (counts[:, j] - vecinos_mean_cat[:, j]) / std_k
+    RDI_by_crime = {}
+    for j, cat in enumerate(crime_types):
+        sigma_R_j = float(np.std(N_ij[:, j]))
+        if sigma_R_j > 0:
+            RDI_j = (N_ij[:, j] - N_ij_neigh_mean[:, j]) / sigma_R_j
         else:
-            idr_k = np.zeros(n_celdas, dtype=float)
-        idr_por_categoria[cat] = idr_k
+            RDI_j = np.zeros(N_h, dtype=float)
+        RDI_by_crime[cat] = RDI_j
         # Guardar columnas por categoría (nombre seguro)
         col_safe = "idr_cat_" + (
             cat.lower().replace(" ", "_").replace("(", "").replace(")", "").replace("/", "_")
         )
-        self.grid_cali[col_safe] = idr_k
+        self.grid_cali[col_safe] = RDI_j
 
     # Guardar columnas principales
-    self.grid_cali['idr_total_delitos'] = idr_total
-    self.grid_cali['idr_abs'] = idr_abs
-    self.grid_cali['idr_class'] = idr_class
-    self.grid_cali['vecinos_mean_total_delitos'] = vecinos_mean_ponderado
+    self.grid_cali['idr_total_delitos'] = RDI_i
+    self.grid_cali['idr_abs'] = RDI_abs_i
+    self.grid_cali['idr_class'] = RDI_class
+    self.grid_cali['vecinos_mean_total_delitos'] = R_neigh_mean_i
 
     # Resumen
-    total = n_celdas
-    pos_local = int((idr_total > 0).sum())
-    neg_local = int((idr_total < 0).sum())
-    normal = int((idr_class == 0).sum())
-    moderado = int((idr_class == 1).sum())
-    alto = int((idr_class == 2).sum())
-    muy_alto = int((idr_class == 3).sum())
+    total = N_h
+    pos_local = int((RDI_i > 0).sum())
+    neg_local = int((RDI_i < 0).sum())
+    normal = int((RDI_class == 0).sum())
+    moderado = int((RDI_class == 1).sum())
+    alto = int((RDI_class == 2).sum())
+    muy_alto = int((RDI_class == 3).sum())
 
     # Top categorías que más contribuyen (media |IDR_cat|)
     contrib_cat = sorted(
-        [(cat, float(np.mean(np.abs(idr_por_categoria[cat])))) for cat in categorias],
+        [(cat, float(np.mean(np.abs(RDI_by_crime[cat])))) for cat in crime_types],
         key=lambda x: x[1],
         reverse=True
     )[:5]
 
     resultados = {
         'total_celdas': total,
-        'categorias': categorias,
+        'categorias': crime_types,
         'idr_total': {
-            'media': round(float(np.mean(idr_total)), 4),
-            'std': round(float(np.std(idr_total)), 4),
-            'min': round(float(np.min(idr_total)), 4),
-            'max': round(float(np.max(idr_total)), 4),
+            'media': round(float(np.mean(RDI_i)), 4),
+            'std': round(float(np.std(RDI_i)), 4),
+            'min': round(float(np.min(RDI_i)), 4),
+            'max': round(float(np.max(RDI_i)), 4),
         },
         'clasificacion_total': {
             'normal': normal,
@@ -674,8 +674,8 @@ def calcular_indice_densidad_relativa(self, gpd):
     # Mostrar
     print("\n" + "="*70)
     print(" IDR DELITOS (Ponderado por categoría) - CONTRASTE LOCAL")
-    print(f" Categorías: {', '.join(categorias)}")
-    print(f" STD global (ponderado): {std_global:.4f}")
+    print(f" Categorías: {', '.join(crime_types)}")
+    print(f" STD global (ponderado): {sigma_R:.4f}")
     print(f"\n Clasificación (|IDR_total| en std):")
     print(f"  Normal (<0.5): {normal}")
     print(f"  Moderado (0.5-1.5): {moderado}")
@@ -714,7 +714,7 @@ def calcular_entropia_shannon_vecindario(self, gpd, categorias=None):
     # Categorías de delito
     if categorias is None:
         categorias = sorted(casos_con_celda['categoria'].dropna().astype(str).unique())
-    K = len(categorias)
+    J_crime = len(categorias)
 
     # Tabla de cuentas por celda y categoría
     if 'peso_delito_escenario' in casos_con_celda.columns:
@@ -730,13 +730,13 @@ def calcular_entropia_shannon_vecindario(self, gpd, categorias=None):
     tabla = tabla[categorias]  # orden fijo de columnas
     tabla = tabla.reindex(self.grid_cali['grid_id'].values, fill_value=0)  # alinear con grid_cali
 
-    counts = tabla.to_numpy(dtype=float)  # [n_celdas, K]
+    N_ij = tabla.to_numpy(dtype=float)  # [n_celdas, K]
 
     # Índices para recorrer vecinos
     index_list = list(self.grid_cali.index)
     index_pos = {idx: pos for pos, idx in enumerate(index_list)}
 
-    H = np.zeros(len(self.grid_cali))
+    E_i = np.zeros(len(self.grid_cali))
     homogeneidad = np.zeros(len(self.grid_cali))
 
     for idx in index_list:
@@ -745,33 +745,33 @@ def calcular_entropia_shannon_vecindario(self, gpd, categorias=None):
         pos_vecinos = [index_pos[v] for v in vecinos if v in index_pos]
         grupo_pos = [pos] + pos_vecinos
 
-        grupo_counts = counts[grupo_pos, :].sum(axis=0)
-        total = float(grupo_counts.sum())
+        N_ij_neigh = N_ij[grupo_pos, :].sum(axis=0)
+        N_i_neigh_total = float(N_ij_neigh.sum())
 
-        if total <= 0 or K == 0:
-            H[pos] = 0.0
+        if N_i_neigh_total <= 0 or J_crime == 0:
+            E_i[pos] = 0.0
             homogeneidad[pos] = 1.0
             continue
 
-        p = grupo_counts / total
-        p_pos = p[p > 0]
-        H_local = -np.sum(p_pos * np.log(p_pos))
-        H[pos] = H_local
+        p_ij = N_ij_neigh / N_i_neigh_total
+        p_ij_positive = p_ij[p_ij > 0]
+        E_i_local = -np.sum(p_ij_positive * np.log(p_ij_positive))
+        E_i[pos] = E_i_local
 
-        Hmax = np.log(K) if K > 1 else 1.0
-        homogeneidad[pos] = 1.0 - (H_local / Hmax if Hmax > 0 else 0.0)
+        E_max = np.log(J_crime) if J_crime > 1 else 1.0
+        homogeneidad[pos] = 1.0 - (E_i_local / E_max if E_max > 0 else 0.0)
 
     # Guardar columnas
-    self.grid_cali['shannon_entropy_delitos'] = H
+    self.grid_cali['shannon_entropy_delitos'] = E_i
     self.grid_cali['homogeneidad_vecindario_delitos'] = homogeneidad
 
     resultados = {
-        'bins': K,
+        'bins': J_crime,
         'categorias': categorias,
         'entropia': {
-            'media': round(float(np.mean(H)), 4),
-            'min': round(float(np.min(H)), 4),
-            'max': round(float(np.max(H)), 4),
+            'media': round(float(np.mean(E_i)), 4),
+            'min': round(float(np.min(E_i)), 4),
+            'max': round(float(np.max(E_i)), 4),
         },
         'homogeneidad': {
             'media': round(float(np.mean(homogeneidad)), 4),
@@ -782,7 +782,7 @@ def calcular_entropia_shannon_vecindario(self, gpd, categorias=None):
 
     print("\n" + "="*70)
     print(" Entropía de Shannon por Delitos (vecindario)")
-    print(f"  Categorías (K): {K} → {', '.join(categorias)}")
+    print(f"  Categorías (J_crime): {J_crime} → {', '.join(categorias)}")
     print(f"  Entropía media: {resultados['entropia']['media']:.4f}")
     print(f"  Homogeneidad media: {resultados['homogeneidad']['media']:.4f}")
     print("="*70)
@@ -817,20 +817,20 @@ def calcular_gradiente_espacial(self, variable='num_eventos', usar_knn=True):
 
     # Coordenadas de centroides y valores
     centroids = self.grid_cali.geometry.centroid
-    X = centroids.x.values
-    Y = centroids.y.values
+    x_i = centroids.x.values
+    y_i = centroids.y.values
 
-    vals = self.grid_cali[variable].fillna(0).astype(float).values
-    if float(np.std(vals)) == 0.0:
+    v_i = self.grid_cali[variable].fillna(0).astype(float).values
+    if float(np.std(v_i)) == 0.0:
         print("  Sin variación global; gradiente será 0.")
     
-    n = len(self.grid_cali)
-    grad_rms = np.zeros(n, dtype=float)          # √(mean((Δv)^2))
-    grad_maxdiff = np.zeros(n, dtype=float)      # max |Δv|
-    grad_gx = np.zeros(n, dtype=float)           # ∂v/∂x (ajuste plano)
-    grad_gy = np.zeros(n, dtype=float)           # ∂v/∂y
-    grad_mag = np.zeros(n, dtype=float)          # √(gx^2 + gy^2)
-    grad_dir_deg = np.zeros(n, dtype=float)      # dirección en grados
+    N_h = len(self.grid_cali)
+    grad_RMS_i = np.zeros(N_h, dtype=float)          # √(mean((Δv)^2))
+    grad_max_i = np.zeros(N_h, dtype=float)      # max |Δv|
+    grad_x_i = np.zeros(N_h, dtype=float)           # ∂v/∂x (ajuste plano)
+    grad_y_i = np.zeros(N_h, dtype=float)           # ∂v/∂y
+    grad_mag_i = np.zeros(N_h, dtype=float)          # √(gx^2 + gy^2)
+    grad_direction_i = np.zeros(N_h, dtype=float)      # dirección en grados
 
     # Mapeos de índices
     index_list = list(self.grid_cali.index)
@@ -839,62 +839,62 @@ def calcular_gradiente_espacial(self, variable='num_eventos', usar_knn=True):
     # Cálculo local por vecindario
     for idx in index_list:
         i = pos_by_idx[idx]
-        neigh_labels = w.neighbors.get(idx, [])
-        neigh_pos = [pos_by_idx[n] for n in neigh_labels if n in pos_by_idx]
+        neighbors_i = w.neighbors.get(idx, [])
+        N_i_positions = [pos_by_idx[neighbor_idx] for neighbor_idx in neighbors_i if neighbor_idx in pos_by_idx]
 
-        if len(neigh_pos) == 0:
+        if len(N_i_positions) == 0:
             # Sin vecinos: gradiente neutro
-            grad_rms[i] = 0.0
-            grad_maxdiff[i] = 0.0
-            grad_gx[i] = 0.0
-            grad_gy[i] = 0.0
-            grad_mag[i] = 0.0
-            grad_dir_deg[i] = 0.0
+            grad_RMS_i[i] = 0.0
+            grad_max_i[i] = 0.0
+            grad_x_i[i] = 0.0
+            grad_y_i[i] = 0.0
+            grad_mag_i[i] = 0.0
+            grad_direction_i[i] = 0.0
             continue
 
-        dv = vals[neigh_pos] - vals[i]
-        dx = X[neigh_pos] - X[i]
-        dy = Y[neigh_pos] - Y[i]
+        delta_v_ij = v_i[N_i_positions] - v_i[i]
+        delta_x_ij = x_i[N_i_positions] - x_i[i]
+        delta_y_ij = y_i[N_i_positions] - y_i[i]
 
         # RMS y máximo de diferencias
-        grad_rms[i] = float(np.sqrt(np.mean(dv**2))) if len(dv) > 0 else 0.0
-        grad_maxdiff[i] = float(np.max(np.abs(dv))) if len(dv) > 0 else 0.0
+        grad_RMS_i[i] = float(np.sqrt(np.mean(delta_v_ij**2))) if len(delta_v_ij) > 0 else 0.0
+        grad_max_i[i] = float(np.max(np.abs(delta_v_ij))) if len(delta_v_ij) > 0 else 0.0
 
         # Ajuste de plano local: dv ≈ gx*dx + gy*dy
-        A = np.column_stack([dx, dy])
+        A = np.column_stack([delta_x_ij, delta_y_ij])
         try:
-            beta, _, _, _ = np.linalg.lstsq(A, dv, rcond=None)
+            beta, _, _, _ = np.linalg.lstsq(A, delta_v_ij, rcond=None)
             gx, gy = float(beta[0]), float(beta[1])
         except Exception:
             gx, gy = 0.0, 0.0
 
-        grad_gx[i] = gx
-        grad_gy[i] = gy
-        grad_mag[i] = float(np.sqrt(gx*gx + gy*gy))
-        grad_dir_deg[i] = float((np.degrees(np.arctan2(gy, gx)) + 360.0) % 360.0)
+        grad_x_i[i] = gx
+        grad_y_i[i] = gy
+        grad_mag_i[i] = float(np.sqrt(gx*gx + gy*gy))
+        grad_direction_i[i] = float((np.degrees(np.arctan2(gy, gx)) + 360.0) % 360.0)
 
     # Clasificación por intensidad de transición usando grad_rms
-    rms_mean = float(np.mean(grad_rms))
-    rms_std = float(np.std(grad_rms))
+    grad_RMS_mean = float(np.mean(grad_RMS_i))
+    sigma_grad_RMS = float(np.std(grad_RMS_i))
     # Umbrales: suave ≤ μ+0.5σ, moderada ≤ μ+1.5σ, abrupta > μ+1.5σ
-    class_trans = np.zeros(n, dtype=int)
-    class_trans[(grad_rms > (rms_mean + 0.5 * rms_std)) & (grad_rms <= (rms_mean + 1.5 * rms_std))] = 1
-    class_trans[grad_rms > (rms_mean + 1.5 * rms_std)] = 2
+    gradient_class = np.zeros(N_h, dtype=int)
+    gradient_class[(grad_RMS_i > (grad_RMS_mean + 0.5 * sigma_grad_RMS)) & (grad_RMS_i <= (grad_RMS_mean + 1.5 * sigma_grad_RMS))] = 1
+    gradient_class[grad_RMS_i > (grad_RMS_mean + 1.5 * sigma_grad_RMS)] = 2
 
     # Guardar columnas
     suf = variable.lower()
-    self.grid_cali[f'grad_rms_{suf}'] = grad_rms
-    self.grid_cali[f'grad_maxdiff_{suf}'] = grad_maxdiff
-    self.grid_cali[f'grad_gx_{suf}'] = grad_gx
-    self.grid_cali[f'grad_gy_{suf}'] = grad_gy
-    self.grid_cali[f'grad_mag_{suf}'] = grad_mag
-    self.grid_cali[f'grad_dir_deg_{suf}'] = grad_dir_deg
-    self.grid_cali[f'grad_class_{suf}'] = class_trans  # 0: suave, 1: moderada, 2: abrupta
+    self.grid_cali[f'grad_rms_{suf}'] = grad_RMS_i
+    self.grid_cali[f'grad_maxdiff_{suf}'] = grad_max_i
+    self.grid_cali[f'grad_gx_{suf}'] = grad_x_i
+    self.grid_cali[f'grad_gy_{suf}'] = grad_y_i
+    self.grid_cali[f'grad_mag_{suf}'] = grad_mag_i
+    self.grid_cali[f'grad_dir_deg_{suf}'] = grad_direction_i
+    self.grid_cali[f'grad_class_{suf}'] = gradient_class  # 0: suave, 1: moderada, 2: abrupta
 
     # Resumen
-    suaves = int((class_trans == 0).sum())
-    moderadas = int((class_trans == 1).sum())
-    abruptas = int((class_trans == 2).sum())
+    suaves = int((gradient_class == 0).sum())
+    moderadas = int((gradient_class == 1).sum())
+    abruptas = int((gradient_class == 2).sum())
 
     resultados = {
         'variable': variable,
@@ -904,17 +904,17 @@ def calcular_gradiente_espacial(self, variable='num_eventos', usar_knn=True):
             'abruptas': abruptas
         },
         'estadisticas_rms': {
-            'media': round(rms_mean, 4),
-            'std': round(rms_std, 4),
-            'min': round(float(np.min(grad_rms)), 4),
-            'max': round(float(np.max(grad_rms)), 4)
+            'media': round(grad_RMS_mean, 4),
+            'std': round(sigma_grad_RMS, 4),
+            'min': round(float(np.min(grad_RMS_i)), 4),
+            'max': round(float(np.max(grad_RMS_i)), 4)
         }
     }
 
     print("\n" + "="*70)
     print(f"GRADIENTE ESPACIAL ({variable})")
     print(f"Transiciones: Suaves={suaves}, Moderadas={moderadas}, Abruptas={abruptas}")
-    print(f"RMS diferencias → Media: {rms_mean:.4f} | STD: {rms_std:.4f}")
+    print(f"RMS diferencias → Media: {grad_RMS_mean:.4f} | STD: {sigma_grad_RMS:.4f}")
     print("="*70)
 
     return resultados
@@ -1043,7 +1043,7 @@ def evaluar_sensores_gtw_distance(sensores, gateways, grid_cali, ids=None):
     }
 
 
-def gtw_distance(self, factor_densidad=1.0, max_intentos=100,
+def gtw_distance(self, alpha=1.0, max_intentos=100,
         graficar=True, guardar=True, nombre_mapa='qos_logdistance_riesgo.png'):
 
         # Verificar si ya existen nodos IoT riesgo
@@ -1056,27 +1056,27 @@ def gtw_distance(self, factor_densidad=1.0, max_intentos=100,
 
             celdas_activas = self.grid_cali
             for _, row in celdas_activas.iterrows():
-                indice = float(row.get('indice_inseguridad', 0.0))
+                I_i = float(row.get('indice_inseguridad', 0.0))
 
                 # Sin límite fijo de nodos por celda
-                n_nodos = max(1, int(np.ceil(indice * factor_densidad)))
+                N_i_Risk = max(1, int(np.ceil(I_i * alpha)))
 
-                poly = row['geometry']
-                minx, miny, maxx, maxy = poly.bounds
+                Omega_i = row['geometry']
+                minx, miny, maxx, maxy = Omega_i.bounds
 
-                for _ in range(n_nodos):
+                for _ in range(N_i_Risk):
                     intentos = 0
                     while intentos < max_intentos:
                         x = np.random.uniform(minx, maxx)
                         y = np.random.uniform(miny, maxy)
                         punto = Point(x, y)
-                        if poly.contains(punto):
+                        if Omega_i.contains(punto):
                             nodos_coords.append([x, y])
                             break
                         intentos += 1
 
                     if intentos >= max_intentos:
-                        centroide = poly.centroid
+                        centroide = Omega_i.centroid
                         nodos_coords.append([centroide.x, centroide.y])
 
             self.nodos_iot_riesgo = np.array(nodos_coords)
@@ -1114,8 +1114,8 @@ def gtw_distance(self, factor_densidad=1.0, max_intentos=100,
         
         sensores_por_celda = []
         for _, celda in self.grid_cali.iterrows():
-            poly = celda['geometry']
-            count = sum(poly.contains(Point(x, y)) for x, y in self.nodos_iot_riesgo)
+            Omega_i = celda['geometry']
+            count = sum(Omega_i.contains(Point(x, y)) for x, y in self.nodos_iot_riesgo)
             sensores_por_celda.append(count)
 
         y = np.array(sensores_por_celda, dtype=float)
@@ -1366,35 +1366,36 @@ def gtw_distance_uniforme(self, max_intentos=100,
             
             celdas = self.grid_cali
             #de forma uniforme
-            M = len(celdas)
-            n_base = 7825 // M
-            resto = 7825 - (n_base * M)
-            sensores = np.full(M, n_base)
-            if resto > 0:
-                indices = np.random.choice(M, size=resto, replace=False)
-                sensores[indices] += 1
+            N_h = len(celdas)
+            N_U = 7825
+            n_0 = N_U // N_h
+            q_U = N_U - (n_0 * N_h)
+            N_i_U = np.full(N_h, n_0)
+            if q_U > 0:
+                Q_cells = np.random.choice(N_h, size=q_U, replace=False)
+                N_i_U[Q_cells] += 1
 
             #de forma aleatoria
-            M = len(celdas)
+            N_h = len(celdas)
             # Para cada nodo, elige una celda al azar
             #indices = np.random.choice(M, size=7828, replace=True)
-            for idx, (_, row) in enumerate(celdas.iterrows()):
-                n_nodos = sensores[idx]
-                poly = row['geometry']
-                minx, miny, maxx, maxy = poly.bounds
+            for i, (_, row) in enumerate(celdas.iterrows()):
+                N_i_U_cell = N_i_U[i]
+                Omega_i = row['geometry']
+                minx, miny, maxx, maxy = Omega_i.bounds
 
-                for _ in range(n_nodos):
+                for _ in range(N_i_U_cell):
                     intentos = 0
                     while intentos < max_intentos:
                         x = np.random.uniform(minx, maxx)
                         y = np.random.uniform(miny, maxy)
                         punto = Point(x, y)
-                        if poly.contains(punto):
+                        if Omega_i.contains(punto):
                             nodos_coords.append([x, y])
                             break
                         intentos += 1
                     if intentos >= max_intentos:
-                        centroide = poly.centroid
+                        centroide = Omega_i.centroid
                         nodos_coords.append([centroide.x, centroide.y])
             
             self.nodos_iot_uniforme = np.array(nodos_coords)
@@ -1437,8 +1438,8 @@ def gtw_distance_uniforme(self, max_intentos=100,
         
         sensores_por_celda = []
         for _, celda in self.grid_cali.iterrows():
-            poly = celda['geometry']
-            count = sum(poly.contains(Point(x, y)) for x, y in self.nodos_iot_uniforme)
+            Omega_i = celda['geometry']
+            count = sum(Omega_i.contains(Point(x, y)) for x, y in self.nodos_iot_uniforme)
             sensores_por_celda.append(count)
 
         y = np.array(sensores_por_celda, dtype=float)
@@ -1480,10 +1481,10 @@ def gtw_distance_uniforme(self, max_intentos=100,
         assignments_modelo = np.argmax(rssi_matrix, axis=1)
 
         # Extraer métricas del mejor enlace por nodo
-        idx = np.arange(len(nodos))
-        dist = dist_matrix[idx, assignments_modelo]
-        path_loss_db = path_loss_matrix[idx, assignments_modelo]
-        rssi_dbm = rssi_matrix[idx, assignments_modelo]
+        i = np.arange(len(nodos))
+        dist = dist_matrix[i, assignments_modelo]
+        path_loss_db = path_loss_matrix[i, assignments_modelo]
+        rssi_dbm = rssi_matrix[i, assignments_modelo]
 
         # Clasificación de calidad por RSSI
         calidad = np.where(
@@ -1680,25 +1681,26 @@ def gtw_distance_aleatorio(self, max_intentos=100,
             celdas = self.grid_cali
 
             #de forma aleatoria
-            M = len(celdas)
+            N_h = len(celdas)
+            N_R = 7825
             # Para cada nodo, elige una celda al azar
-            indices = np.random.choice(M, size=7825, replace=True)
-            for idx in indices:
-                row = celdas.iloc[idx]
-                poly = row['geometry']
-                minx, miny, maxx, maxy = poly.bounds
+            C_t = np.random.choice(N_h, size=N_R, replace=True)
+            for i in C_t:
+                row = celdas.iloc[i]
+                Omega_i = row['geometry']
+                minx, miny, maxx, maxy = Omega_i.bounds
 
                 intentos = 0
                 while intentos < max_intentos:
                         x = np.random.uniform(minx, maxx)
                         y = np.random.uniform(miny, maxy)
                         punto = Point(x, y)
-                        if poly.contains(punto):
+                        if Omega_i.contains(punto):
                             nodos_coords.append([x, y])
                             break
                         intentos += 1
                 if intentos >= max_intentos:
-                        centroide = poly.centroid
+                        centroide = Omega_i.centroid
                         nodos_coords.append([centroide.x, centroide.y])
             
             self.nodos_iot_aleatorio = np.array(nodos_coords)
@@ -1742,8 +1744,8 @@ def gtw_distance_aleatorio(self, max_intentos=100,
         
         sensores_por_celda = []
         for _, celda in self.grid_cali.iterrows():
-            poly = celda['geometry']
-            count = sum(poly.contains(Point(x, y)) for x, y in self.nodos_iot_aleatorio)
+            Omega_i = celda['geometry']
+            count = sum(Omega_i.contains(Point(x, y)) for x, y in self.nodos_iot_aleatorio)
             sensores_por_celda.append(count)
 
         y = np.array(sensores_por_celda, dtype=float)
@@ -1785,10 +1787,10 @@ def gtw_distance_aleatorio(self, max_intentos=100,
         assignments_modelo = np.argmax(rssi_matrix, axis=1)
 
         # Extraer métricas del mejor enlace por nodo
-        idx = np.arange(len(nodos))
-        dist = dist_matrix[idx, assignments_modelo]
-        path_loss_db = path_loss_matrix[idx, assignments_modelo]
-        rssi_dbm = rssi_matrix[idx, assignments_modelo]
+        i = np.arange(len(nodos))
+        dist = dist_matrix[i, assignments_modelo]
+        path_loss_db = path_loss_matrix[i, assignments_modelo]
+        rssi_dbm = rssi_matrix[i, assignments_modelo]
 
         # Clasificación de calidad por RSSI
         calidad = np.where(

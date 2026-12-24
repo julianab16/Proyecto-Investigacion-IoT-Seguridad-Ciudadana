@@ -38,7 +38,7 @@ class GeoreferenciaRedLoRaWAN(GeoreferenciaMapa):
     - Optimización de posicionamiento de gateways LoRaWAN
     - Visualización de red completa con cobertura
     """
-    def __init__(self, archivos_especificos, PESOS_DELITOS, mejorcelda, bbox):
+    def __init__(self, archivos_especificos, crime_weights, h_selected, bbox):
         """
         Args:
             archivos_especificos: lista de tuplas (archivo.csv, categoría)
@@ -46,7 +46,7 @@ class GeoreferenciaRedLoRaWAN(GeoreferenciaMapa):
             mejorcelda: tamaño óptimo de celda hexagonal (metros)
         """
         # Inicializar clase base
-        super().__init__(archivos_especificos, PESOS_DELITOS, mejorcelda, bbox)
+        super().__init__(archivos_especificos, crime_weights, h_selected, bbox)
         
         # Atributos adicionales para red LoRaWAN
         self.nodos_iot = None
@@ -58,7 +58,7 @@ class GeoreferenciaRedLoRaWAN(GeoreferenciaMapa):
         self.assignments = None
         self.optimizer = None
 
-    def generar_nodos_iot_desde_delitos(self, num_nodos_exacto=None):
+    def generar_nodos_iot_desde_delitos(self, N_IoT=None):
         
         """
         Genera posiciones de nodos IoT basándose en datos de delitos
@@ -66,7 +66,7 @@ class GeoreferenciaRedLoRaWAN(GeoreferenciaMapa):
         Args:
             estrategia: método de distribución de nodos
             min_nivel: nivel mínimo de inseguridad para colocar nodos (1-6)
-            num_nodos_exacto: número exacto de nodos a generar (None = automático)
+            N_IoT: número exacto de nodos a generar (None = automático)
             
         Returns:
             nodos_coords: array (N, 2) con coordenadas de nodos IoT
@@ -75,56 +75,56 @@ class GeoreferenciaRedLoRaWAN(GeoreferenciaMapa):
         
         nodos_coords = []
         
-        if num_nodos_exacto is not None:
+        if N_IoT is not None:
             # Filtrar celdas con datos
-            celdas_activas = self.grid_cali[self.grid_cali['nivel_inseguridad'] > 0].copy()
+            C_a = self.grid_cali[self.grid_cali['nivel_inseguridad'] > 0].copy()
             
             # Calcular peso de cada celda (proporcional al índice de inseguridad)
-            celdas_activas['peso'] = celdas_activas['indice_inseguridad']
-            suma_pesos = celdas_activas['peso'].sum()
+            C_a['q_c_risk'] = C_a['indice_inseguridad']
+            suma_q_c_risk = C_a['q_c_risk'].sum()
             
-            if suma_pesos == 0:
+            if suma_q_c_risk == 0:
                 # Si todos tienen peso 0, distribuir uniformemente
-                celdas_activas['nodos_asignados'] = num_nodos_exacto // len(celdas_activas)
+                C_a['N_c_IoT'] = N_IoT // len(C_a)
             else:
                 # Asignar nodos proporcionalmente
-                celdas_activas['nodos_asignados'] = (
-                    celdas_activas['peso'] / suma_pesos * num_nodos_exacto
+                C_a['N_c_IoT'] = (
+                    C_a['q_c_risk'] / suma_q_c_risk * N_IoT
                 ).round().astype(int)
             
-            # Ajustar para llegar exactamente a num_nodos_exacto
-            total_asignado = celdas_activas['nodos_asignados'].sum()
-            diferencia = num_nodos_exacto - total_asignado
+            # Ajustar para llegar exactamente a N_IoT
+            suma_N_c_IoT = C_a['N_c_IoT'].sum()
+            Delta_N = N_IoT - suma_N_c_IoT
             
-            if diferencia > 0:
+            if Delta_N > 0:
                 # Agregar nodos faltantes a las celdas con mayor peso
-                celdas_ordenadas = celdas_activas.nlargest(diferencia, 'peso')
-                for idx in celdas_ordenadas.index:
-                    celdas_activas.loc[idx, 'nodos_asignados'] += 1
-            elif diferencia < 0:
+                C_a_ordenadas = C_a.nlargest(Delta_N, 'q_c_risk')
+                for idx in C_a_ordenadas.index:
+                    C_a.loc[idx, 'N_c_IoT'] += 1
+            elif Delta_N < 0:
                 # Quitar nodos sobrantes de las celdas con menor peso (que tengan al menos 1)
-                celdas_con_nodos = celdas_activas[celdas_activas['nodos_asignados'] > 0]
-                celdas_ordenadas = celdas_con_nodos.nsmallest(abs(diferencia), 'peso')
-                for idx in celdas_ordenadas.index:
-                    celdas_activas.loc[idx, 'nodos_asignados'] -= 1
+                C_a_con_N_c_IoT = C_a[C_a['N_c_IoT'] > 0]
+                C_a_ordenadas = C_a_con_N_c_IoT.nsmallest(abs(Delta_N), 'q_c_risk')
+                for idx in C_a_ordenadas.index:
+                    C_a.loc[idx, 'N_c_IoT'] -= 1
             
             # Generar nodos dentro de cada celda
-            for idx, row in celdas_activas.iterrows():
-                n_nodos = int(row['nodos_asignados'])
-                if n_nodos == 0:
+            for idx, row in C_a.iterrows():
+                N_c_IoT = int(row['N_c_IoT'])
+                if N_c_IoT == 0:
                     continue
                 
                 poly = row['geometry']
-                minx, miny, maxx, maxy = poly.bounds
+                x_min_c, y_min_c, x_max_c, y_max_c = poly.bounds
                 
-                for _ in range(n_nodos):
+                for _ in range(N_c_IoT):
                     intentos = 0
                     while intentos < 100:  # Límite de intentos para evitar bucles infinitos
-                        x = np.random.uniform(minx, maxx)
-                        y = np.random.uniform(miny, maxy)
-                        punto = Point(x, y)
+                        X_c_rand = np.random.uniform(x_min_c, x_max_c)
+                        Y_c_rand = np.random.uniform(y_min_c, y_max_c)
+                        punto = Point(X_c_rand, Y_c_rand)
                         if poly.contains(punto):
-                            nodos_coords.append([x, y])
+                            nodos_coords.append([X_c_rand, Y_c_rand])
                             break
                         intentos += 1
                     
@@ -788,7 +788,7 @@ class GeoreferenciaRedLoRaWAN(GeoreferenciaMapa):
         
         # Generar nodos IoT
         if num_nodos is not None:
-            self.generar_nodos_iot_desde_delitos(num_nodos_exacto=num_nodos)
+            self.generar_nodos_iot_desde_delitos(N_IoT=num_nodos)
         else:
             self.generar_nodos_iot_desde_delitos()
         
@@ -818,19 +818,19 @@ if __name__ == "__main__":
     
     with open(resultados_dir / "resumen_tres_metodos.json") as f:
         config = json.load(f)
-        mejorcelda = config['recomendacion']
+        h_selected = config['recomendacion']
         mejor_metodo_nombre = config['mejor_metodo']
         
     # Definir pesos de delitos
-    PESOS_DELITOS = {
-        'Hurto': {'severidad': 1, 'factor_genero': 1.0, 'peso_total': 1.0, 'nivel': 'Bajo'},
-        'Extorsion': {'severidad': 1, 'factor_genero': 1.0, 'peso_total': 1.0, 'nivel': 'Bajo'},
-        'Lesiones Personales': {'severidad': 2, 'factor_genero': 1.0, 'peso_total': 2.0, 'nivel': 'Moderado'},
-        'Delitos Sexuales': {'severidad': 3, 'factor_genero': 1.5, 'peso_total': 4.5, 'nivel': 'Alto'},
-        'Violencia Intrafamiliar': {'severidad': 3, 'factor_genero': 1.5, 'peso_total': 4.5, 'nivel': 'Alto'},
-        'Lesiones Personales Agravados': {'severidad': 3, 'factor_genero': 1.5, 'peso_total': 4.5, 'nivel': 'Alto'},
-        'Homicidio': {'severidad': 4, 'factor_genero': 1.5, 'peso_total': 6.0, 'nivel': 'Crítico'},
-        'Feminicidio': {'severidad': 4, 'factor_genero': 1.5, 'peso_total': 6.0, 'nivel': 'Crítico'}
+    crime_weights = {
+        'Hurto': {'S_j': 1, 'G_j': 1.0, 'w_j_crime': 1.0, 'nivel': 'Bajo'},
+        'Extorsion': {'S_j': 1, 'G_j': 1.0, 'w_j_crime': 1.0, 'nivel': 'Bajo'},
+        'Lesiones Personales': {'S_j': 2, 'G_j': 1.0, 'w_j_crime': 2.0, 'nivel': 'Moderado'},
+        'Delitos Sexuales': {'S_j': 3, 'G_j': 1.5, 'w_j_crime': 4.5, 'nivel': 'Alto'},
+        'Violencia Intrafamiliar': {'S_j': 3, 'G_j': 1.5, 'w_j_crime': 4.5, 'nivel': 'Alto'},
+        'Lesiones Personales Agravados': {'S_j': 3, 'G_j': 1.5, 'w_j_crime': 4.5, 'nivel': 'Alto'},
+        'Homicidio': {'S_j': 4, 'G_j': 1.5, 'w_j_crime': 6.0, 'nivel': 'Crítico'},
+        'Feminicidio': {'S_j': 4, 'G_j': 1.5, 'w_j_crime': 6.0, 'nivel': 'Crítico'}
     }
     
     archivos_especificos = [
@@ -845,7 +845,7 @@ if __name__ == "__main__":
     # ========== CREAR INSTANCIA ==========
     BBOX = (720414.01, 735029.27, 860572.64, 879817.30)  # (minx, maxx, miny, maxy)
 
-    red_cali = GeoreferenciaRedLoRaWAN(archivos_especificos, PESOS_DELITOS, mejorcelda, bbox=BBOX)
+    red_cali = GeoreferenciaRedLoRaWAN(archivos_especificos, crime_weights, h_selected, bbox=BBOX)
     
     pipeline_flag = "pipeline/pipeline_red_lorawan_done.pkl"
     pipeline_geo = "pipeline/pipeline_georeferenciacion_done.pkl"
@@ -890,12 +890,12 @@ if __name__ == "__main__":
 
     else:
         # Parámetros
-        factor_densidad = 1.0
+        alpha = 1.0
         max_intentos = 100
 
         res_riesgo = gtw_distance(
             red_cali,
-            factor_densidad=factor_densidad,
+            alpha=alpha,
             max_intentos=max_intentos,
             graficar=False,
             guardar=False

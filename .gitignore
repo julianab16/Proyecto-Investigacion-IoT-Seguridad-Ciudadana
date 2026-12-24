@@ -17,9 +17,6 @@ pipeline/
 data_base/
 .data_base/
 cache/
-matlab/
-.matlab/
-.answer/
 optimizacion_nodos/
 .optimizacion_nodos/
 

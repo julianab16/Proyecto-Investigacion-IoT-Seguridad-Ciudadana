@@ -14,7 +14,7 @@ import libpysal, warnings, contextlib, builtins, sys, os, logging
 from metricas import calcular_entropia_shannon_vecindario, calcular_getis_ord_gi_star, calcular_gini_espacial, calcular_gradiente_espacial, calcular_hci_bci, calcular_indice_densidad_relativa, calcular_moran_i, guardar_metricas_escenarios_csv
 
 class GeoreferenciaMapa:
-    def __init__(self, archivos_especificos, PESOS_DELITOS, mejorcelda, bbox=None):
+    def __init__(self, archivos_especificos, crime_weights, h_selected, bbox=None):
         """
         Inicializa la clase de georeferenciación
         
@@ -25,8 +25,8 @@ class GeoreferenciaMapa:
             bbox: tupla (minx, maxx, miny, maxy) para recortar el mapa (EPSG:3116)
         """
         self.archivos_especificos = archivos_especificos
-        self.PESOS_DELITOS = PESOS_DELITOS
-        self.mejorcelda = mejorcelda
+        self.crime_weights = crime_weights
+        self.h_selected = h_selected
         self.bbox = bbox  # Bounding box EXACTO (EPSG:3116)
         
         # Atributos que se inicializarán durante el procesamiento
@@ -82,8 +82,8 @@ class GeoreferenciaMapa:
         print("─" * 70)
         print(f"{'Tipo de Delito':<25} {'Severidad':<12} {'F.Género':<10} {'Peso Total':<10}")
         print("─" * 70)
-        for delito, config in self.PESOS_DELITOS.items():
-            print(f"{delito:<25} {config['severidad']:<12} {config['factor_genero']:<10.1f} {config['peso_total']:<10.1f}")
+        for crime_type_j, crime_weight_config in self.crime_weights.items():
+            print(f"{crime_type_j:<25} {crime_weight_config['S_j']:<12} {crime_weight_config['G_j']:<10.1f} {crime_weight_config['w_j_crime']:<10.1f}")
         print("─" * 70)
 
     def cargar_mapa_base(self):
@@ -122,16 +122,16 @@ class GeoreferenciaMapa:
         """Crea la grilla hexagonal sobre Cali"""
         print("\n[2/6] Generando grilla hexagonal...")
         
-        LADO_HEX = self.mejorcelda
-        ancho_hex = math.sqrt(3) * LADO_HEX
+        h = self.h_selected
+        ancho_hex = math.sqrt(3) * h
         paso_x = ancho_hex
-        paso_y = 1.5 * LADO_HEX
+        paso_y = 1.5 * h
         
         xmin, ymin, xmax, ymax = self.cali.total_bounds
         xmin -= ancho_hex
-        ymin -= LADO_HEX
+        ymin -= h
         xmax += ancho_hex
-        ymax += LADO_HEX
+        ymax += h
         
         # Generar centros de hexágonos
         centers = []
@@ -156,8 +156,8 @@ class GeoreferenciaMapa:
             area_cali = self.cali.geometry.unary_union
         
         # Crear hexágonos que intersectan con Cali
-        polygons = [hexagon(cx, cy, LADO_HEX) for cx, cy in centers 
-                   if hexagon(cx, cy, LADO_HEX).intersects(area_cali)]
+        polygons = [hexagon(cx, cy, h) for cx, cy in centers 
+                   if hexagon(cx, cy, h).intersects(area_cali)]
         
         self.grid = gpd.GeoDataFrame(geometry=polygons, crs=self.cali.crs)
         self.grid = self.grid.reset_index(drop=False).rename(columns={'index':'grid_id'})
@@ -257,8 +257,8 @@ class GeoreferenciaMapa:
             categoria_lower = categoria.lower()
             
             # 1. Búsqueda exacta
-            if categoria in self.PESOS_DELITOS:
-                return self.PESOS_DELITOS[categoria]['peso_total']
+            if categoria in self.crime_weights:
+                return self.crime_weights[categoria]['w_j_crime']
             
             # 2. Lesiones con nivel de severidad
             if 'lesion' in categoria_lower:
@@ -270,24 +270,24 @@ class GeoreferenciaMapa:
                 
                 if nivel_severidad is not None and nivel_severidad != '':
                     if 'nivel 3' in nivel_severidad or nivel_severidad == '3':
-                        return self.PESOS_DELITOS['Lesiones Personales Agravados']['peso_total']
+                        return self.crime_weights['Lesiones Personales Agravados']['w_j_crime']
                     elif 'nivel 2' in nivel_severidad or nivel_severidad == '2':
-                        return self.PESOS_DELITOS['Lesiones Personales']['peso_total']
-                return self.PESOS_DELITOS['Lesiones Personales']['peso_total']
+                        return self.crime_weights['Lesiones Personales']['w_j_crime']
+                return self.crime_weights['Lesiones Personales']['w_j_crime']
             
             # 3. Búsqueda flexible
             if 'hurto' in categoria_lower:
-                return self.PESOS_DELITOS['Hurto']['peso_total']
+                return self.crime_weights['Hurto']['w_j_crime']
             elif 'extorsion' in categoria_lower:
-                return self.PESOS_DELITOS['Extorsion']['peso_total']
+                return self.crime_weights['Extorsion']['w_j_crime']
             elif 'delitos sexuales' in categoria_lower or 'sexo' in categoria_lower:
-                return self.PESOS_DELITOS['Delitos Sexuales']['peso_total']
+                return self.crime_weights['Delitos Sexuales']['w_j_crime']
             elif 'intrafamiliar' in categoria_lower or 'domestica' in categoria_lower:
-                return self.PESOS_DELITOS['Violencia Intrafamiliar']['peso_total']
+                return self.crime_weights['Violencia Intrafamiliar']['w_j_crime']
             elif 'feminicidio' in categoria_lower:
-                return self.PESOS_DELITOS['Feminicidio']['peso_total']
+                return self.crime_weights['Feminicidio']['w_j_crime']
             elif 'homicidio' in categoria_lower:
-                return self.PESOS_DELITOS['Homicidio']['peso_total']
+                return self.crime_weights['Homicidio']['w_j_crime']
             else:
                 return 1.0
         
@@ -300,7 +300,7 @@ class GeoreferenciaMapa:
         print("\n[4/6] Calculando puntajes con enfoque de género...")
         
         # Asignar pesos
-        self.df['peso_delito'] = self.df.apply(self.asignar_peso_delito, axis=1)
+        self.df['w_j_crime'] = self.df.apply(self.asignar_peso_delito, axis=1)
         
         # Georreferenciar temporalmente para filtrar casos dentro de Cali
         try:
@@ -348,14 +348,14 @@ class GeoreferenciaMapa:
                     
                     casos_mostrar.loc[feminicidios_mask, 'categoria'] = 'Feminicidio'
                     casos_mostrar.loc[homicidios_no_feminicidios_mask, 'categoria'] = 'Homicidio (sin feminicidio)'
-                    casos_mostrar.loc[feminicidios_mask, 'peso_delito'] = self.PESOS_DELITOS['Feminicidio']['peso_total']
+                    casos_mostrar.loc[feminicidios_mask, 'w_j_crime'] = self.crime_weights['Feminicidio']['w_j_crime']
         
         # Mostrar distribución
         for cat in sorted(casos_mostrar['categoria'].unique()):
             count = len(casos_mostrar[casos_mostrar['categoria'] == cat])
-            peso = casos_mostrar[casos_mostrar['categoria'] == cat]['peso_delito'].iloc[0]
+            w_j_crime = casos_mostrar[casos_mostrar['categoria'] == cat]['w_j_crime'].iloc[0]
             pct = (count / total_dentro) * 100
-            print(f"    {cat:<30} {count:>6,} ({pct:>5.1f}%) | Peso: {peso:.1f}")
+            print(f"    {cat:<30} {count:>6,} ({pct:>5.1f}%) | Peso: {w_j_crime:.1f}")
         
         print("  " + "─" * 66)
         
@@ -378,27 +378,29 @@ class GeoreferenciaMapa:
         
         # Calcular scores
         print("\n   Calculando Score_i = Σ(N_ij × P_j)")
-        puntaje_por_celda = casos_con_celda.groupby("grid_id")["peso_delito"].sum().rename("score_raw")
-        frecuencia_por_celda = casos_con_celda.groupby("grid_id").size().rename("num_eventos")
+        R_i_risk = casos_con_celda.groupby("grid_id")["w_j_crime"].sum().rename("score_raw")
+        N_i_total = casos_con_celda.groupby("grid_id").size().rename("num_eventos")
         
-        self.grid = self.grid.merge(puntaje_por_celda, on="grid_id", how="left")
-        self.grid = self.grid.merge(frecuencia_por_celda, on="grid_id", how="left")
+        self.grid = self.grid.merge(R_i_risk, on="grid_id", how="left")
+        self.grid = self.grid.merge(N_i_total, on="grid_id", how="left")
         self.grid["score_raw"] = self.grid["score_raw"].fillna(0.0)
         self.grid["num_eventos"] = self.grid["num_eventos"].fillna(0).astype(int)
         
         # Normalización
-        score_min = self.grid["score_raw"].min()
-        score_max = self.grid["score_raw"].max()
+        R_min = self.grid["score_raw"].min()
+        R_max = self.grid["score_raw"].max()
         
-        if score_max > score_min:
-            self.grid["score_normalizado"] = (self.grid["score_raw"] - score_min) / (score_max - score_min)
+        if R_max > R_min:
+            R_i_norm = (self.grid["score_raw"] - R_min) / (R_max - R_min)
         else:
-            self.grid["score_normalizado"] = 0.0
+            R_i_norm = 0.0
         
-        self.grid["indice_inseguridad"] = self.grid["score_normalizado"] * 100
+        self.grid["score_normalizado"] = R_i_norm
+        I_i = R_i_norm * 100
+        self.grid["indice_inseguridad"] = I_i
         
-        print(f"    • Score mínimo: {score_min:.2f}")
-        print(f"    • Score máximo: {score_max:.2f}")
+        print(f"    • Score mínimo: {R_min:.2f}")
+        print(f"    • Score máximo: {R_max:.2f}")
         print(f"    • Rango normalizado: 0.00 - 1.00")
         
         # Intersección con Cali
@@ -408,30 +410,30 @@ class GeoreferenciaMapa:
         """Clasifica celdas por niveles de inseguridad usando percentiles"""
         print("\n   Clasificando en niveles de inseguridad (percentiles)...")
         
-        indices = self.grid_cali["indice_inseguridad"].values
-        clasificacion = np.zeros_like(indices, dtype=int)
+        I_i = self.grid_cali["indice_inseguridad"].values
+        L_i = np.zeros_like(I_i, dtype=int)
         
-        if np.any(indices > 0):
-            p20 = np.percentile(indices[indices > 0], 20)
-            p40 = np.percentile(indices[indices > 0], 40)
-            p60 = np.percentile(indices[indices > 0], 60)
-            p80 = np.percentile(indices[indices > 0], 80)
+        if np.any(I_i > 0):
+            Q_20 = np.percentile(I_i[I_i > 0], 20)
+            Q_40 = np.percentile(I_i[I_i > 0], 40)
+            Q_60 = np.percentile(I_i[I_i > 0], 60)
+            Q_80 = np.percentile(I_i[I_i > 0], 80)
             
-            clasificacion[indices == 0] = 0
-            clasificacion[(indices > 0) & (indices <= p20)] = 1
-            clasificacion[(indices > p20) & (indices <= p40)] = 2
-            clasificacion[(indices > p40) & (indices <= p60)] = 3
-            clasificacion[(indices > p60) & (indices <= p80)] = 4
-            clasificacion[indices > p80] = 5
+            L_i[I_i == 0] = 0
+            L_i[(I_i > 0) & (I_i <= Q_20)] = 1
+            L_i[(I_i > Q_20) & (I_i <= Q_40)] = 2
+            L_i[(I_i > Q_40) & (I_i <= Q_60)] = 3
+            L_i[(I_i > Q_60) & (I_i <= Q_80)] = 4
+            L_i[I_i > Q_80] = 5
             
             print(f"\n    Percentiles de clasificación:")
-            print(f"      • Muy Bajo:   0.00 - {p20:.2f}")
-            print(f"      • Bajo:      {p20:.2f} - {p40:.2f}")
-            print(f"      • Medio:     {p40:.2f} - {p60:.2f}")
-            print(f"      • Alto:      {p60:.2f} - {p80:.2f}")
-            print(f"      • Muy Alto:  {p80:.2f}+")
+            print(f"      • Muy Bajo:   0.00 - {Q_20:.2f}")
+            print(f"      • Bajo:      {Q_20:.2f} - {Q_40:.2f}")
+            print(f"      • Medio:     {Q_40:.2f} - {Q_60:.2f}")
+            print(f"      • Alto:      {Q_60:.2f} - {Q_80:.2f}")
+            print(f"      • Muy Alto:  {Q_80:.2f}+")
         
-        self.grid_cali["nivel_inseguridad"] = clasificacion
+        self.grid_cali["nivel_inseguridad"] = L_i
         
         # Estadísticas
         print(f"\n   Distribución de celdas por nivel:")
@@ -506,17 +508,17 @@ class GeoreferenciaMapa:
         
         # Panel de estadísticas
         dentro = self.gdf_casos[self.gdf_casos.within(self.cali.geometry.iloc[0])]
-        total_eventos = len(dentro)
+        N_events = len(dentro)
         celdas_activas = (self.grid_cali['num_eventos'] > 0).sum()
-        total_celdas = len(self.grid_cali)
+        N_h = len(self.grid_cali)
         
         stats_text = (
             f"GENERAL STATISTICS\n"
             f"{'─'*15}\n"
-            f"Total events: {total_eventos:,}\n"
-            f"Total cells: {total_celdas:,}\n"
+            f"Total events: {N_events:,}\n"
+            f"Total cells: {N_h:,}\n"
             f"Cells with data: {celdas_activas:,}\n"
-            f"Cells without data: {total_celdas - celdas_activas:,}"
+            f"Cells without data: {N_h - celdas_activas:,}"
         )
         
         plt.text(0.615, 0.02, stats_text, transform=ax.transAxes, fontsize=7.8,
@@ -550,8 +552,8 @@ class GeoreferenciaMapa:
             raise RuntimeError("Primero debe cargarse el mapa base de Cali.")
         if self.gdf_casos is None:
             raise RuntimeError("Primero deben georreferenciarse los casos.")
-        if "peso_delito" not in self.gdf_casos.columns:
-            raise ValueError("Los casos georreferenciados no contienen 'peso_delito'.")
+        if "w_j_crime" not in self.gdf_casos.columns:
+            raise ValueError("Los casos georreferenciados no contienen 'w_j_crime'.")
 
         resoluciones = (100, 160, 238)
         colores = ["white", "green", "blue", "yellow", "#f05209", "#1a0f0a"]
@@ -592,31 +594,32 @@ class GeoreferenciaMapa:
             )
             grid_cali = gpd.overlay(grid, self.cali, how="intersection")
 
-            casos = self.gdf_casos[["peso_delito", "geometry"]].copy()
+            casos = self.gdf_casos[["w_j_crime", "geometry"]].copy()
             casos_con_celda = gpd.sjoin(
                 casos, grid[["grid_id", "geometry"]], how="inner", predicate="within"
             )
-            puntajes = casos_con_celda.groupby("grid_id")["peso_delito"].sum()
-            grid_cali["score_raw"] = grid_cali["grid_id"].map(puntajes).fillna(0.0)
+            R_i_risk = casos_con_celda.groupby("grid_id")["w_j_crime"].sum()
+            grid_cali["score_raw"] = grid_cali["grid_id"].map(R_i_risk).fillna(0.0)
 
-            minimo = grid_cali["score_raw"].min()
-            maximo = grid_cali["score_raw"].max()
-            if maximo > minimo:
-                indices = (grid_cali["score_raw"] - minimo) / (maximo - minimo) * 100
+            R_min = grid_cali["score_raw"].min()
+            R_max = grid_cali["score_raw"].max()
+            if R_max > R_min:
+                R_i_norm = (grid_cali["score_raw"] - R_min) / (R_max - R_min)
+                I_i = R_i_norm * 100
             else:
-                indices = pd.Series(0.0, index=grid_cali.index)
+                I_i = pd.Series(0.0, index=grid_cali.index)
 
-            niveles = np.zeros(len(grid_cali), dtype=int)
-            positivos = indices.to_numpy() > 0
+            L_i = np.zeros(len(grid_cali), dtype=int)
+            positivos = I_i.to_numpy() > 0
             if positivos.any():
-                p20, p40, p60, p80 = np.percentile(indices[positivos], [20, 40, 60, 80])
-                valores = indices.to_numpy()
-                niveles[positivos & (valores <= p20)] = 1
-                niveles[positivos & (valores > p20) & (valores <= p40)] = 2
-                niveles[positivos & (valores > p40) & (valores <= p60)] = 3
-                niveles[positivos & (valores > p60) & (valores <= p80)] = 4
-                niveles[positivos & (valores > p80)] = 5
-            grid_cali["nivel_inseguridad"] = niveles
+                Q_20, Q_40, Q_60, Q_80 = np.percentile(I_i[positivos], [20, 40, 60, 80])
+                I_i_values = I_i.to_numpy()
+                L_i[positivos & (I_i_values <= Q_20)] = 1
+                L_i[positivos & (I_i_values > Q_20) & (I_i_values <= Q_40)] = 2
+                L_i[positivos & (I_i_values > Q_40) & (I_i_values <= Q_60)] = 3
+                L_i[positivos & (I_i_values > Q_60) & (I_i_values <= Q_80)] = 4
+                L_i[positivos & (I_i_values > Q_80)] = 5
+            grid_cali["nivel_inseguridad"] = L_i
             grids.append(grid_cali)
 
         plt.rcParams["font.family"] = "Arial"
@@ -723,23 +726,23 @@ if __name__ == "__main__":
 
     with open(resultados_dir / "resumen_tres_metodos.json") as f:
         config = json.load(f)
-        mejorcelda = config['recomendacion']
+        h_selected = config['recomendacion']
         mejor_metodo_nombre = config['mejor_metodo']
 
-    print(f"\nMejor tamaño de celda: {mejorcelda:.1f} m")
+    print(f"\nMejor tamaño de celda: {h_selected:.1f} m")
     print(f"Método ganador: {mejor_metodo_nombre}")
     print()
     
     # Definir pesos de delitos
-    PESOS_DELITOS = {
-        'Hurto': {'severidad': 1, 'factor_genero': 1.0, 'peso_total': 1.0, 'nivel': 'Bajo'},
-        'Extorsion': {'severidad': 1, 'factor_genero': 1.0, 'peso_total': 1.0, 'nivel': 'Bajo'},
-        'Lesiones Personales': {'severidad': 2, 'factor_genero': 1.0, 'peso_total': 2.0, 'nivel': 'Moderado'},
-        'Delitos Sexuales': {'severidad': 3, 'factor_genero': 1.5, 'peso_total': 4.5, 'nivel': 'Alto'},
-        'Violencia Intrafamiliar': {'severidad': 3, 'factor_genero': 1.5, 'peso_total': 4.5, 'nivel': 'Alto'},
-        'Lesiones Personales Agravados': {'severidad': 3, 'factor_genero': 1.5, 'peso_total': 4.5, 'nivel': 'Alto'},
-        'Homicidio': {'severidad': 4, 'factor_genero': 1.5, 'peso_total': 6.0, 'nivel': 'Crítico'},
-        'Feminicidio': {'severidad': 4, 'factor_genero': 1.5, 'peso_total': 6.0, 'nivel': 'Crítico'}
+    crime_weights = {
+        'Hurto': {'S_j': 1, 'G_j': 1.0, 'w_j_crime': 1.0, 'nivel': 'Bajo'},
+        'Extorsion': {'S_j': 1, 'G_j': 1.0, 'w_j_crime': 1.0, 'nivel': 'Bajo'},
+        'Lesiones Personales': {'S_j': 2, 'G_j': 1.0, 'w_j_crime': 2.0, 'nivel': 'Moderado'},
+        'Delitos Sexuales': {'S_j': 3, 'G_j': 1.5, 'w_j_crime': 4.5, 'nivel': 'Alto'},
+        'Violencia Intrafamiliar': {'S_j': 3, 'G_j': 1.5, 'w_j_crime': 4.5, 'nivel': 'Alto'},
+        'Lesiones Personales Agravados': {'S_j': 3, 'G_j': 1.5, 'w_j_crime': 4.5, 'nivel': 'Alto'},
+        'Homicidio': {'S_j': 4, 'G_j': 1.5, 'w_j_crime': 6.0, 'nivel': 'Crítico'},
+        'Feminicidio': {'S_j': 4, 'G_j': 1.5, 'w_j_crime': 6.0, 'nivel': 'Crítico'}
     }
     
     archivos_especificos = [
@@ -755,7 +758,7 @@ if __name__ == "__main__":
     BBOX = (720414.01, 735029.27, 860572.64, 879817.30)  # (minx, maxx, miny, maxy)
     
     # Crear instancia y ejecutar
-    mapa = GeoreferenciaMapa(archivos_especificos, PESOS_DELITOS, mejorcelda, bbox=BBOX)
+    mapa = GeoreferenciaMapa(archivos_especificos, crime_weights, h_selected, bbox=BBOX)
     mapa.ejecutar_pipeline_completo()
 
     # Exportar grid_cali a GeoJSON

@@ -96,6 +96,17 @@ puntos = puntos[puntos.within(area_cali)]
 print(f" Puntos dentro de Cali: {len(puntos):,}")
 
 # ========== FUNCIONES DE OPTIMIZACIÓN ==========
+h_min = 50.0
+h_max = 250.0
+VARIANCE_SCALE = 1000.0
+CELL_COUNT_SCALE = 100.0
+E_target = 10.0
+E_strict_min = 5.0
+E_strict_max = 15.0
+V_strict_max = 70.0
+E_relaxed_min = 3.0
+V_relaxed_max = 75.0
+
 def calcular_metricas(puntos_gdf, cali_gdf, h_m):
     """
     Calcula las métricas de optimización utilizando una grilla hexagonal.
@@ -111,11 +122,11 @@ def calcular_metricas(puntos_gdf, cali_gdf, h_m):
 
     Retorna
     -------
-    varianza : float
-        Varianza de la densidad de eventos por km².
-    num_celdas : float
+    var_rho_h : float
+        Varianza de la rho_i_h de eventos por km².
+    N_h : float
         Número total de hexágonos que intersectan Cali.
-    pct_vacias : float
+    V_h : float
         Porcentaje de hexágonos sin eventos.
     """
 
@@ -212,14 +223,14 @@ def calcular_metricas(puntos_gdf, cali_gdf, h_m):
     conteo = join.groupby("index_right").size()
 
     # Incluir también los hexágonos sin eventos
-    conteo_completo = np.zeros(len(grid), dtype=int)
+    n_i_h = np.zeros(len(grid), dtype=int)
 
-    conteo_completo[conteo.index.to_numpy(dtype=int)] = (
+    n_i_h[conteo.index.to_numpy(dtype=int)] = (
         conteo.to_numpy(dtype=int)
     )
 
     # --------------------------------------------------
-    # 6. Calcular densidad de eventos por km²
+    # 6. Calcular rho_i_h de eventos por km²
     # --------------------------------------------------
     # Área teórica de un hexágono regular:
     # A = (3 * sqrt(3) / 2) * lado²
@@ -227,23 +238,22 @@ def calcular_metricas(puntos_gdf, cali_gdf, h_m):
     area_hex_m2 = (3 * np.sqrt(3) / 2) * lado**2
     area_hex_km2 = area_hex_m2 / 1e6
 
-    densidad = conteo_completo / area_hex_km2
+    rho_i_h = n_i_h / area_hex_km2
 
-    varianza = float(np.var(densidad))
+    var_rho_h = float(np.var(rho_i_h))
 
     # --------------------------------------------------
     # 7. Número de celdas
     # --------------------------------------------------
-    num_celdas = float(len(grid))
+    N_h = float(len(grid))
 
     # --------------------------------------------------
     # 8. Porcentaje de celdas vacías
     # --------------------------------------------------
-    pct_vacias = float(
-        (conteo_completo == 0).sum() / len(grid) * 100
-    )
+    N_0_h = (n_i_h == 0).sum()
+    V_h = float(N_0_h / N_h * 100)
 
-    return varianza, num_celdas, pct_vacias
+    return var_rho_h, N_h, V_h
 
 # ========== PROBLEMA DE OPTIMIZACIÓN ==========
 class OptimizacionMapaCalor(ElementwiseProblem):
@@ -254,20 +264,19 @@ class OptimizacionMapaCalor(ElementwiseProblem):
         super().__init__(
             n_var=1,
             n_obj=3,
-            xl=np.array([50.0]),   # Mínimo
-            xu=np.array([250.0])   # Máximo 
+            xl=np.array([h_min]),
+            xu=np.array([h_max])
         )
     
     def _evaluate(self, x, out, *args, **kwargs):
         h = float(x[0])
-        varianza, num_celdas, pct_vacias = calcular_metricas(puntos, cali, h)
+        var_rho_h, N_h, V_h = calcular_metricas(puntos, cali, h)
         
         # Normalizar objetivos
-        f1 = varianza / 1000
-        f2 = num_celdas / 100
-        f3 = pct_vacias
+        f1_h = var_rho_h / VARIANCE_SCALE
+        f2_h = N_h / CELL_COUNT_SCALE
         
-        out["F"] = np.array([f1, f2, f3], dtype=float)
+        out["F"] = np.array([f1_h, f2_h, V_h], dtype=float)
 
 
 # ========== EJECUTAR NSGA-II ==========
@@ -297,45 +306,46 @@ print("\n" + "=" * 70)
 print("RESULTADOS DE OPTIMIZACIÓN")
 print("=" * 70)
 
-X = res.X
-F = res.F
+h_pareto = res.X
+F_pareto = res.F
 
 # Calcular número total de evaluaciones
 pop_size = 50
 n_generaciones = 8
 total_evaluaciones = pop_size * n_generaciones
-soluciones_pareto = len(X)
+N_pareto = len(h_pareto)
 
 print(f"\n Información del algoritmo NSGA-II:")
 print(f"   • Tamaño de población: {pop_size}")
 print(f"   • Número de generaciones: {n_generaciones}")
 print(f"   • Total de evaluaciones: {total_evaluaciones}")
-print(f"   • Soluciones en frente de Pareto: {soluciones_pareto}")
+print(f"   • Soluciones en frente de Pareto: {N_pareto}")
 
 # Calcular métricas detalladas para cada solución
-resultados = []
-for h in X[:, 0]:
-    var, n_celdas, pct_vac = calcular_metricas(puntos, cali, h)
-    eventos_por_celda = len(puntos) / n_celdas
-    resultados.append({
+pareto_solutions = []
+for h in h_pareto[:, 0]:
+    var_rho_h, N_h, V_h = calcular_metricas(puntos, cali, h)
+    N_events = len(puntos)
+    E_bar_h = N_events / N_h
+    pareto_solutions.append({
         'h': h,
-        'varianza': var,
-        'n_celdas': int(n_celdas),
-        'pct_vacias': pct_vac,
-        'eventos_x_celda': eventos_por_celda
+        'var_rho_h': var_rho_h,
+        'N_h': int(N_h),
+        'V_h': V_h,
+        'E_bar_h': E_bar_h
     })
 
-resultados_df = pd.DataFrame(resultados)
-resultados_df = resultados_df.sort_values('eventos_x_celda', ascending=False)
+pareto_df = pd.DataFrame(pareto_solutions)
+pareto_df = pareto_df.sort_values('E_bar_h', ascending=False)
 
 print("\nTOP 15 SOLUCIONES ÓPTIMAS:")
 print("-" * 100)
 print(f"{'Tamaño':<12} {'N° Celdas':<12} {'Eventos/Celda':<18} {'% Vacías':<12} {'Varianza':<15}")
 print("-" * 100)
-for _, row in resultados_df.head(15).iterrows():
-    print(f"{row['h']:>7.1f} m    {row['n_celdas']:>8}    "
-          f"{row['eventos_x_celda']:>13.2f}      {row['pct_vacias']:>8.1f}%    "
-          f"{row['varianza']:>12.2f}")
+for _, row in pareto_df.head(15).iterrows():
+    print(f"{row['h']:>7.1f} m    {row['N_h']:>8}    "
+          f"{row['E_bar_h']:>13.2f}      {row['V_h']:>8.1f}%    "
+          f"{row['var_rho_h']:>12.2f}")
 
 # ========== SELECCIONAR MEJOR SOLUCIÓN DEL FRENTE DE PARETO ==========
 print("\n" + "=" * 70)
@@ -346,54 +356,58 @@ print(f"\n Configuración del algoritmo NSGA-II:")
 print(f"   • Tamaño de población: {pop_size}")
 print(f"   • Número de generaciones: {n_generaciones}")
 print(f"   • Evaluaciones totales: {total_evaluaciones}")
-print(f"   • Soluciones en frente de Pareto: {soluciones_pareto}")
+print(f"   • Soluciones en frente de Pareto: {N_pareto}")
 
 print(f"\n Criterios de selección de la solución final:")
-print(f"   1. Eventos por celda: entre 5 y 15 (ideal: 8)")
-print(f"   2. Celdas vacías: < 70%")
-print(f"   3. Número de celdas: razonable para visualización")
+print(f"   1. Eventos por celda: entre {E_strict_min:g} y {E_strict_max:g}")
+print(f"   2. Celdas vacías: < {V_strict_max:g}%")
+print(f"   3. Objetivo de eventos por celda: {E_target:g}")
+print(f"   4. Número de celdas: razonable para visualización")
 
 # Filtrar soluciones válidas
-validas = resultados_df[
-    (resultados_df['eventos_x_celda'] >= 5) & 
-    (resultados_df['eventos_x_celda'] <= 15) &
-    (resultados_df['pct_vacias'] < 70)
+F_feasible = pareto_df[
+    (pareto_df['E_bar_h'] >= E_strict_min) &
+    (pareto_df['E_bar_h'] <= E_strict_max) &
+    (pareto_df['V_h'] < V_strict_max)
 ]
 
-print(f"\n Soluciones que cumplen criterios estrictos: {len(validas)}")
+print(f"\n Soluciones que cumplen criterios estrictos: {len(F_feasible)}")
 
-if len(validas) == 0:
+if len(F_feasible) == 0:
     print(f"   Ninguna solución cumple criterios estrictos, relajando...")
     # Si no hay soluciones que cumplan criterios estrictos, relajar
-    validas = resultados_df[
-        (resultados_df['eventos_x_celda'] >= 3) & 
-        (resultados_df['pct_vacias'] < 75)
+    F_feasible = pareto_df[
+        (pareto_df['E_bar_h'] >= E_relaxed_min) &
+        (pareto_df['V_h'] < V_relaxed_max)
     ]
-    print(f"  Soluciones con criterios relajados: {len(validas)}")
+    print(f"  Soluciones con criterios relajados: {len(F_feasible)}")
 
-if len(validas) > 0:
+if len(F_feasible) > 0:
     # Elegir la que tenga eventos/celda más cercano a diez (valor ideal)
-    diferencias = validas['eventos_x_celda'].sub(10).abs()
-    mejor_idx = diferencias.idxmin()
-    mejor = validas.loc[mejor_idx]
-    criterio_usado = "más cercano a 8 eventos/celda (ideal)"
+    deviation_from_target = F_feasible['E_bar_h'].sub(E_target).abs()
+    selected_index = deviation_from_target.idxmin()
+    selected_solution = F_feasible.loc[selected_index]
+    selection_criterion = f"más cercano a {E_target:g} eventos/celda"
 else:
-    # Fallback: mejor por eventos/celda
-    mejor_idx = resultados_df['eventos_x_celda'].idxmax()
-    mejor = resultados_df.loc[mejor_idx]
-    criterio_usado = "máximo eventos/celda (fallback)"
+    # Fallback: seleccionar por eventos/celda
+    selected_index = pareto_df['E_bar_h'].idxmax()
+    selected_solution = pareto_df.loc[selected_index]
+    selection_criterion = "máximo eventos/celda (fallback)"
 
-print(f"\n   Solución seleccionada por: {criterio_usado}")
-print(f"   Distancia al ideal (8 eventos/celda): {abs(mejor['eventos_x_celda'] - 8):.2f}")
+h_selected = selected_solution['h']
+
+print(f"\n   Solución seleccionada por: {selection_criterion}")
+print(f"   Distancia al objetivo ({E_target:g} eventos/celda): "
+      f"{abs(selected_solution['E_bar_h'] - E_target):.2f}")
 
 print("\n" + "=" * 70)
 print(" RECOMENDACIÓN ÓPTIMA ")
 print("=" * 70)
-print(f"Tamaño de celda:     {mejor['h']:.1f} metros")
-print(f"Número de celdas:    {mejor['n_celdas']:,}")
-print(f"Eventos por celda:   {mejor['eventos_x_celda']:.2f}")
-print(f"Celdas vacías:       {mejor['pct_vacias']:.1f}%")
-print(f"Varianza:            {mejor['varianza']:.2f}")
+print(f"Tamaño de celda:     {h_selected:.1f} metros")
+print(f"Número de celdas:    {selected_solution['N_h']:,}")
+print(f"Eventos por celda:   {selected_solution['E_bar_h']:.2f}")
+print(f"Celdas vacías:       {selected_solution['V_h']:.1f}%")
+print(f"Varianza:            {selected_solution['var_rho_h']:.2f}")
 print("=" * 70)
 
 # ========== ANÁLISIS ADICIONAL ==========
@@ -407,8 +421,8 @@ fig, axes = plt.subplots(2, 2, figsize=(16, 12))
 
 # Gráfico 1: Frente de Pareto (Varianza vs Número de celdas)
 ax1 = axes[0, 0]
-scatter1 = ax1.scatter(F[:, 1], F[:, 0], 
-                       c=F[:, 2], cmap='RdYlGn_r', s=100, alpha=0.7)
+scatter1 = ax1.scatter(F_pareto[:, 1], F_pareto[:, 0], 
+                       c=F_pareto[:, 2], cmap='RdYlGn_r', s=100, alpha=0.7)
 ax1.set_xlabel('N° Celdas (normalizado)', fontsize=11)
 ax1.set_ylabel('Varianza (normalizada)', fontsize=11)
 ax1.set_title('Frente de Pareto: Varianza vs N° Celdas', fontsize=12, weight='bold')
@@ -417,11 +431,12 @@ ax1.grid(True, alpha=0.3)
 
 # Gráfico 2: Tamaño vs Eventos por celda
 ax2 = axes[0, 1]
-ax2.scatter(resultados_df['h'], resultados_df['eventos_x_celda'], 
-            c=resultados_df['pct_vacias'], cmap='RdYlGn_r', s=100, alpha=0.7)
-ax2.axhline(y=8, color='red', linestyle='--', label='Ideal (8 eventos/celda)')
-ax2.axvline(x=mejor['h'], color='green', linestyle='--', linewidth=2, 
-            label=f'Óptimo ({mejor["h"]:.0f}m)')
+ax2.scatter(pareto_df['h'], pareto_df['E_bar_h'], 
+            c=pareto_df['V_h'], cmap='RdYlGn_r', s=100, alpha=0.7)
+ax2.axhline(y=E_target, color='red', linestyle='--',
+            label=f'Objetivo ({E_target:g} eventos/celda)')
+ax2.axvline(x=h_selected, color='green', linestyle='--', linewidth=2, 
+            label=f'Óptimo ({h_selected:.0f}m)')
 ax2.set_xlabel('Tamaño de Celda (metros)', fontsize=11)
 ax2.set_ylabel('Eventos por Celda', fontsize=11)
 ax2.set_title('Tamaño de Celda vs Densidad de Eventos', fontsize=12, weight='bold')
@@ -430,10 +445,10 @@ ax2.grid(True, alpha=0.3)
 
 # Gráfico 3: Tamaño vs % Celdas vacías
 ax3 = axes[1, 0]
-ax3.plot(resultados_df['h'], resultados_df['pct_vacias'], 'o-', 
+ax3.plot(pareto_df['h'], pareto_df['V_h'], 'o-', 
          markersize=8, linewidth=2, color='steelblue')
-ax3.axvline(x=mejor['h'], color='green', linestyle='--', linewidth=2,
-            label=f'Óptimo ({mejor["h"]:.0f}m)')
+ax3.axvline(x=h_selected, color='green', linestyle='--', linewidth=2,
+            label=f'Óptimo ({h_selected:.0f}m)')
 ax3.axhline(y=70, color='red', linestyle='--', alpha=0.5, label='Límite aceptable')
 ax3.set_xlabel('Tamaño de Celda (metros)', fontsize=11)
 ax3.set_ylabel('% Celdas Vacías', fontsize=11)
@@ -443,17 +458,17 @@ ax3.grid(True, alpha=0.3)
 
 # Gráfico 4: Tamaño vs Número de celdas
 ax4 = axes[1, 1]
-ax4.plot(resultados_df['h'], resultados_df['n_celdas'], 's-', 
+ax4.plot(pareto_df['h'], pareto_df['N_h'], 's-', 
          markersize=8, linewidth=2, color='darkorange')
-ax4.axvline(x=mejor['h'], color='green', linestyle='--', linewidth=2,
-            label=f'Óptimo ({mejor["h"]:.0f}m)')
+ax4.axvline(x=h_selected, color='green', linestyle='--', linewidth=2,
+            label=f'Óptimo ({h_selected:.0f}m)')
 ax4.set_xlabel('Tamaño de Celda (metros)', fontsize=11)
 ax4.set_ylabel('Número de Celdas', fontsize=11)
 ax4.set_title('Tamaño de Celda vs Número Total de Celdas', fontsize=12, weight='bold')
 ax4.legend()
 ax4.grid(True, alpha=0.3)
 
-plt.suptitle(f'Optimización Multi-Objetivo - Tamaño Óptimo: {mejor["h"]:.0f}m', 
+plt.suptitle(f'Optimización Multi-Objetivo - Tamaño Óptimo: {h_selected:.0f}m', 
              fontsize=14, weight='bold', y=0.995)
 plt.tight_layout()
 fig_path = os.path.join(os.path.dirname(__file__), 'resultados_optimizacion_nsga.png')
@@ -467,11 +482,11 @@ print("=" * 70)
 print(f"\nResumen:")
 print(f"  • Total de eventos analizados: {len(puntos):,}")
 print(f"  • Evaluaciones realizadas (NSGA-II): {total_evaluaciones}")
-print(f"  • Soluciones en frente de Pareto: {soluciones_pareto}")
-print(f"  • Tamaño óptimo de celda: {mejor['h']:.1f} metros")
-print(f"  • Cobertura del mapa: {100 - mejor['pct_vacias']:.1f}%")
+print(f"  • Soluciones en frente de Pareto: {N_pareto}")
+print(f"  • Tamaño óptimo de celda: {h_selected:.1f} metros")
+print(f"  • Cobertura del mapa: {100 - selected_solution['V_h']:.1f}%")
 print("\nUsa este valor en tu código de georeferenciación:")
-print(f"  LADO_HEX = {mejor['h']:.1f}  # metros\n")
+print(f"  LADO_HEX = {h_selected:.1f}  # metros\n")
 
 
 from pathlib import Path
@@ -482,7 +497,7 @@ resultados_dir.mkdir(exist_ok=True)
 
 # 1. Exportar mejorcelda
 config = {
-    'celda': float(mejor['h']),
+    'celda': float(h_selected),
     'metodo': 'NSGA II',
 }
 
